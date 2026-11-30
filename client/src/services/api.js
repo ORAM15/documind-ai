@@ -76,6 +76,8 @@ export const documentsApi = {
     api.get(`/documents/${id}/text`).then((r) => r.data.data),
   index: (id) =>
     api.post(`/documents/${id}/index`).then((r) => r.data.data),
+  outline: (id) =>
+    api.get(`/documents/${id}/outline`).then((r) => r.data.data),
   remove: (id) =>
     api.delete(`/documents/${id}`).then((r) => r.data),
 };
@@ -84,6 +86,7 @@ export const documentsApi = {
 export const aiApi = {
   ask: (payload) => api.post('/ai/ask', payload).then((r) => r.data.data),
   search: (payload) => api.post('/ai/search', payload).then((r) => r.data.data),
+  compare: (payload) => api.post('/ai/compare', payload).then((r) => r.data.data),
 };
 
 // ─── Multi-Agent API (/api/agents) ────────────────────────────────────────────

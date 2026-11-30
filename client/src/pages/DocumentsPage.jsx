@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   FileText,
   ChevronLeft,
@@ -7,9 +8,12 @@ import {
   Loader2,
   Trash2,
   AlertCircle,
+  ListTree,
+  Download,
+  MessageSquare,
 } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
-import { documentsApi } from '../services/api.js';
+import { documentsApi, exportApi } from '../services/api.js';
 import PdfDropzone from '../components/document/PdfDropzone.jsx';
 
 export default function DocumentsPage() {
@@ -22,11 +26,15 @@ export default function DocumentsPage() {
     docsError,
   } = useAppStore();
 
+  const navigate = useNavigate();
   const [pageState, setPageState] = useState({ docId: null, page: 1 });
   const [pageText, setPageText] = useState('');
   const [pageLoading, setPageLoading] = useState(false);
   const [pageError, setPageError] = useState('');
   const [indexing, setIndexing] = useState(false);
+  const [outline, setOutline] = useState(null);
+  const [outlineLoading, setOutlineLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const selectedDoc = documents.find((d) => d._id === selectedDocumentId) || null;
   const totalPages = selectedDoc?.metadata?.pageCount || selectedDoc?.pageCount || 1;
@@ -73,6 +81,54 @@ export default function DocumentsPage() {
     } finally {
       setIndexing(false);
     }
+  };
+
+  // Document outline (real headings detected during chunking).
+  useEffect(() => {
+    if (!selectedDoc || selectedDoc.extractionStatus !== 'extracted') {
+      setOutline(null);
+      return;
+    }
+    let cancelled = false;
+    setOutlineLoading(true);
+    documentsApi
+      .outline(selectedDoc._id)
+      .then((res) => {
+        if (!cancelled) setOutline(res);
+      })
+      .catch(() => {
+        if (!cancelled) setOutline(null);
+      })
+      .finally(() => {
+        if (!cancelled) setOutlineLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDoc]);
+
+  const handleExport = async () => {
+    if (!selectedDoc || exporting) return;
+    setExporting(true);
+    try {
+      const res = await exportApi.documentMarkdown(selectedDoc._id);
+      const blob = new Blob([res.markdown || ''], { type: 'text/markdown' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(selectedDoc.originalName || 'document').replace(/\.pdf$/i, '')}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setPageError(err.message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const askAboutSection = (heading) => {
+    if (!selectedDoc) return;
+    navigate(`/chat?doc=${selectedDoc._id}&q=${encodeURIComponent(`Summarise the section "${heading}".`)}`);
   };
 
   return (
@@ -167,6 +223,15 @@ export default function DocumentsPage() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    onClick={handleExport}
+                    disabled={exporting || selectedDoc.extractionStatus !== 'extracted'}
+                    className="px-3 py-1.5 rounded-xl text-xs font-medium bg-white dark:bg-zinc-900/90 border border-zinc-200 dark:border-zinc-800 disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    Download .md
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleIndex}
                     disabled={indexing || selectedDoc.extractionStatus !== 'extracted'}
                     className="px-3 py-1.5 rounded-xl text-xs font-medium bg-gradient-to-r from-red-600 via-rose-600 to-red-700 hover:from-red-500 hover:via-rose-500 hover:to-red-600 disabled:opacity-50 text-white flex items-center gap-1.5"
@@ -200,6 +265,48 @@ export default function DocumentsPage() {
                   Next
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
+              </div>
+
+              {/* Document Outline — real headings from the PDF */}
+              <div className="px-5 py-3 border-b border-zinc-200 dark:border-red-950/50">
+                <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+                  <ListTree className="w-3.5 h-3.5" />
+                  Outline
+                </p>
+                {outlineLoading ? (
+                  <p className="text-xs text-zinc-400 mt-2 flex items-center gap-1.5">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Reading headings…
+                  </p>
+                ) : !outline?.headings?.length ? (
+                  <p className="text-xs text-zinc-400 mt-2">
+                    No headings detected in this PDF — it may use plain text without section titles.
+                  </p>
+                ) : (
+                  <ul className="mt-2 space-y-1 max-h-44 overflow-y-auto">
+                    {outline.headings.map((h, i) => (
+                      <li key={i} className="flex items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setPageNumber(h.pageNumber)}
+                          className="text-left text-zinc-700 dark:text-zinc-200 hover:text-red-600 dark:hover:text-red-400 truncate"
+                          title={`Go to page ${h.pageNumber}`}
+                        >
+                          {h.heading}
+                          <span className="text-zinc-400"> · p.{h.pageNumber}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => askAboutSection(h.heading)}
+                          className="shrink-0 px-2 py-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900/90 text-zinc-600 dark:text-zinc-300 flex items-center gap-1"
+                          title="Ask the AI about this section"
+                        >
+                          <MessageSquare className="w-3 h-3" />
+                          Ask
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
 
               {/* Extracted Page Text */}

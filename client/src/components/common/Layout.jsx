@@ -8,6 +8,8 @@ import {
   Activity,
   BookOpenCheck,
   GraduationCap,
+  Layers,
+  Scale,
   Workflow,
   Sun,
   Moon,
@@ -24,6 +26,8 @@ const NAV_ITEMS = [
   { to: '/agents',    label: 'Agent Activity',     icon: Activity },
   { to: '/reports',   label: 'Research & Reports', icon: BookOpenCheck },
   { to: '/quiz',      label: 'Quiz & Study',       icon: GraduationCap },
+  { to: '/flashcards', label: 'Flashcards',         icon: Layers },
+  { to: '/compare',    label: 'Compare PDFs',       icon: Scale },
   { to: '/automation', label: 'Agentic Automation', icon: Workflow },
 ];
 

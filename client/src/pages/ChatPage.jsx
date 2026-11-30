@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Send,
   Bot,
@@ -23,6 +24,21 @@ export default function ChatPage() {
   const [expandedSources, setExpandedSources] = useState({});
 
   const selectedDoc = documents.find((d) => d._id === selectedDocumentId) || null;
+
+  // Deep link from the Documents outline: ?doc=<id>&q=<question>
+  const [searchParams, setSearchParams] = useSearchParams();
+  const prefillDone = useRef(false);
+  useEffect(() => {
+    if (prefillDone.current) return;
+    const doc = searchParams.get('doc');
+    const q = searchParams.get('q');
+    if (!doc && !q) return;
+    prefillDone.current = true;
+    if (doc) setSelectedDocumentId(doc);
+    if (q) setInput(q);
+    setSearchParams({}, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const toggleSources = (idx) => {
     setExpandedSources((prev) => ({ ...prev, [idx]: !prev[idx] }));

@@ -11,6 +11,8 @@ import ChatPage from './pages/ChatPage.jsx';
 import AgentActivityPage from './pages/AgentActivityPage.jsx';
 import ReportsPage from './pages/ReportsPage.jsx';
 import QuizPage from './pages/QuizPage.jsx';
+import FlashcardsPage from './pages/FlashcardsPage.jsx';
+import ComparePage from './pages/ComparePage.jsx';
 import AutomationPage from './pages/AutomationPage.jsx';
 
 export default function App() {
@@ -41,6 +43,8 @@ export default function App() {
           <Route path="agents" element={<AgentActivityPage />} />
           <Route path="reports" element={<ReportsPage />} />
           <Route path="quiz" element={<QuizPage />} />
+          <Route path="flashcards" element={<FlashcardsPage />} />
+          <Route path="compare" element={<ComparePage />} />
           <Route path="automation" element={<AutomationPage />} />
         </Route>
 

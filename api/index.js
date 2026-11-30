@@ -351,16 +351,86 @@ async function extractPdf(buffer) {
   try { const meta = await doc.getMetadata(); metadata = { title: meta?.info?.Title || '', author: meta?.info?.Author || '', subject: meta?.info?.Subject || '' }; } catch {}
   return { pages, pageCount: doc.numPages, metadata };
 }
+const GEMINI_TIMEOUT_MS = 10000;
+const GEMINI_MODELS = [...new Set([GEMINI_CHAT_MODEL || 'gemini-flash-lite-latest', 'gemini-2.0-flash'])];
 async function geminiText(prompt) {
+  // Returns { text, model } or null. Tries models in order; the first one
+  // that returns non-empty text wins. Every call is capped at 10 seconds
+  // per model (2 models max = 20 s worst case per call, so a request can
+  // never exceed Vercel's 60 s function limit even if Google is down).
+  // Every failure is logged in one short line (never the key) before
+  // moving to the next model. Never throws.
   if (!GEMINI_KEY) return null;
-  try {
-    const { GoogleGenerativeAI } = await import('@google/generative-ai');
-    const genAI = new GoogleGenerativeAI(GEMINI_KEY);
-    const model = genAI.getGenerativeModel({ model: GEMINI_CHAT_MODEL });
-    const r = await model.generateContent(prompt);
-    const t = r.response.text()?.trim();
-    return t || null;
-  } catch { return null; }
+  let GoogleGenerativeAI;
+  try { ({ GoogleGenerativeAI } = await import('@google/generative-ai')); }
+  catch (e) { console.error('[documind] gemini import failed:', (e?.message || String(e)).slice(0, 120)); return null; }
+  const genAI = new GoogleGenerativeAI(GEMINI_KEY);
+  for (const modelName of GEMINI_MODELS) {
+    try {
+      const model = genAI.getGenerativeModel({ model: modelName });
+      let r;
+      if (typeof AbortSignal?.timeout === 'function') {
+        r = await model.generateContent(prompt, { signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS) });
+      } else {
+        r = await Promise.race([
+          model.generateContent(prompt),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('gemini timeout after 10s')), GEMINI_TIMEOUT_MS)),
+        ]);
+      }
+      const t = r?.response?.text?.()?.trim();
+      if (t) return { text: t, model: modelName };
+    } catch (e) {
+      console.error(`[documind] gemini failed (${modelName}):`, (e?.message || String(e)).slice(0, 120));
+    }
+  }
+  return null;
+}
+// Extract the first JSON object/array block from model output (models often
+// wrap JSON in ```json fences or prose). Returns the parsed value or null.
+function extractJsonBlock(text, open, close) {
+  if (!text) return null;
+  const start = text.indexOf(open);
+  const end = text.lastIndexOf(close);
+  if (start < 0 || end <= start) return null;
+  try { return JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+}
+function geminiPassages(chunks) {
+  // "Top ~8 chunks" as numbered passages with page numbers, for Gemini prompts.
+  return chunks.slice(0, 8).map((c, i) => `[Passage ${i + 1} — Page ${c.pageNumber}]\n${c.text}`).join('\n\n');
+}
+async function geminiSummary(chunks) {
+  // Returns { overview, keyPoints } or null (caller falls back to buildSummary).
+  const ctx = geminiPassages(chunks);
+  const ai = await geminiText(`Summarise ONLY the passages below. Reply with a strict JSON object and nothing else: {"overview": "2-3 sentences", "keyPoints": ["point 1", "point 2", "point 3", "point 4"]}. Use 4-6 key points. Do not add anything that is not in the passages.\n\nPASSAGES:\n${ctx}`);
+  if (!ai) return null;
+  const parsed = extractJsonBlock(ai.text, '{', '}');
+  if (!parsed || typeof parsed.overview !== 'string' || !parsed.overview.trim()) return null;
+  if (!Array.isArray(parsed.keyPoints) || !parsed.keyPoints.length || !parsed.keyPoints.every((k) => typeof k === 'string' && k.trim())) return null;
+  return { overview: parsed.overview.trim(), keyPoints: parsed.keyPoints.map((k) => k.trim()) };
+}
+async function geminiQuiz(chunks) {
+  // Returns a validated quiz array (max 5) or null (caller falls back to makeQuiz).
+  const ctx = geminiPassages(chunks);
+  const ai = await geminiText(`Create a quiz ONLY from the passages below. Reply with a strict JSON array and nothing else, up to 5 objects like {"question": "...", "options": ["A", "B", "C", "D"], "correctAnswer": "A", "explanation": "...", "difficulty": "easy"|"medium"|"hard", "sourcePage": 1}. Every question must have exactly 4 options and correctAnswer must be one of the options. Do not add anything that is not in the passages.\n\nPASSAGES:\n${ctx}`);
+  if (!ai) return null;
+  const parsed = extractJsonBlock(ai.text, '[', ']');
+  if (!Array.isArray(parsed)) return null;
+  const valid = [];
+  for (const q of parsed.slice(0, 5)) {
+    if (!q || typeof q.question !== 'string' || !q.question.trim()) continue;
+    if (!Array.isArray(q.options) || q.options.length !== 4 || !q.options.every((o) => typeof o === 'string' && o.trim())) continue;
+    if (typeof q.correctAnswer !== 'string' || !q.options.includes(q.correctAnswer)) continue;
+    valid.push({
+      type: 'multiple_choice',
+      question: q.question.trim(),
+      options: q.options.map((o) => o.trim()),
+      correctAnswer: q.correctAnswer,
+      explanation: typeof q.explanation === 'string' && q.explanation.trim() ? q.explanation.trim() : 'Stated in the document.',
+      difficulty: ['easy', 'medium', 'hard'].includes(q.difficulty) ? q.difficulty : 'medium',
+      sourcePage: typeof q.sourcePage === 'number' ? q.sourcePage : null,
+    });
+  }
+  return valid.length ? valid : null;
 }
 function extractiveAnswer(question, chunks, labelFn) {
   // (a) rank with BM25, take top 6 chunks.
@@ -418,7 +488,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 *
   else cb(new Error('Only PDF files are accepted'));
 }});
 
-app.get('/api/health', (_req, res) => ok(res, { version: '3.0.0-agentic', mode: GEMINI_KEY ? 'gemini+extractive' : 'extractive-demo', timestamp: now() }, 'DocuMind AI API is running'));
+app.get('/api/health', (_req, res) => ok(res, { version: '3.0.0-agentic', mode: GEMINI_KEY ? 'gemini+extractive' : 'extractive-demo', geminiConfigured: !!GEMINI_KEY, timestamp: now() }, 'DocuMind AI API is running'));
 app.get('/health', (_req, res) => ok(res, { timestamp: now() }, 'DocuMind AI API is running'));
 
 // ---------- auth ----------
@@ -608,6 +678,21 @@ app.get('/api/documents/:id/export', protect, (req, res) => {
   for (const c of topPassages) lines.push(`- Page ${c.pageNumber}: "${c.text.slice(0, 200)}${c.text.length > 200 ? '…' : ''}"`);
   return ok(res, { markdown: lines.join('\n') }, 'Export generated successfully');
 });
+app.get('/api/documents/:id/outline', protect, (req, res) => {
+  // Table of contents from the doc's real headings (never invented).
+  if (!isOid(req.params.id)) return fail(res, 400, 'id must be a valid MongoDB ObjectId');
+  const doc = store.docs.find((d) => d._id === req.params.id && d.userId === req.user._id);
+  if (!doc) return fail(res, 404, 'Document not found');
+  if (!doc.chunkCount) { indexDocument(doc, req.user._id); persistState(); }
+  const seen = new Set();
+  const headings = [];
+  for (const c of store.chunks.filter((x) => x.documentId === doc._id).sort((a, b) => a.chunkIndex - b.chunkIndex)) {
+    if (!c.heading || seen.has(c.heading)) continue;
+    seen.add(c.heading);
+    headings.push({ heading: c.heading, pageNumber: c.pageNumber, chunkIndex: c.chunkIndex });
+  }
+  return ok(res, { documentId: doc._id, documentName: doc.originalName, pageCount: doc.metadata.pageCount, headings }, 'Outline retrieved');
+});
 app.get('/api/stats', protect, (req, res) => {
   const docs = store.docs.filter((d) => d.userId === req.user._id);
   const totalChunks = store.chunks.filter((c) => c.userId === req.user._id).length;
@@ -651,15 +736,73 @@ app.post('/api/ai/ask', protect, async (req, res) => {
   const shortName = (d) => (d.originalName || 'Document').replace(/\.pdf$/i, '').slice(0, 20);
   const labelFn = multi ? ((c) => `[${shortName(docById[c.documentId])} p.${c.pageNumber}]`) : undefined;
   let result = extractiveAnswer(question, chunks.slice(0, 1000), labelFn);
-  // Gemini upgrade path (only when a key is configured, single-doc only so
-  // the [Page X] citations stay correct).
-  if (!multi && GEMINI_KEY && result.hasEvidence) {
-    const ctx = result.chunks.slice(0, 5).map((c, i) => `[Passage ${i + 1} — Page ${c.pageNumber}]\n${c.text}`).join('\n\n');
-    const ai = await geminiText(`Answer ONLY using the context below. Cite pages as [Page X]. If the context is not enough, say you could not find sufficient information.\n\nCONTEXT:\n${ctx}\n\nQUESTION:\n${question}`);
-    if (ai) result = { ...result, answer: ai };
+  // Gemini upgrade path (only when a key is configured). The answer text is
+  // replaced; the extractive follow-ups, confidence and sources stay.
+  // Citations keep the same form the extractive answer uses: [Page X] for
+  // one document, [DocName p.X] for many.
+  let model = 'extractive';
+  if (GEMINI_KEY && result.hasEvidence) {
+    const citeForm = multi ? '[DocName p.X]' : '[Page X]';
+    const ctx = result.chunks.slice(0, 5).map((c, i) => `[Passage ${i + 1} — ${labelFn ? labelFn(c) : `[Page ${c.pageNumber}]`}]\n${c.text}`).join('\n\n');
+    const ai = await geminiText(`Answer ONLY using the context below. Cite sources exactly as ${citeForm}. If the context is not enough, say you could not find sufficient information.\n\nCONTEXT:\n${ctx}\n\nQUESTION:\n${question}`);
+    if (ai) { result = { ...result, answer: ai.text }; model = 'gemini'; }
   }
   const top = scoreChunks(question, chunks).slice(0, topK);
-  return ok(res, { answer: result.answer, sourcePages: result.sourcePages, hasEvidence: result.hasEvidence, followUps: result.followUps || [], confidence: result.confidence ?? 0.5, documentId: multi ? 'all' : documentId, chunkCount: top.length, sources: top.map((c) => ({ pageNumber: c.pageNumber, chunkIndex: c.chunkIndex, documentId: c.documentId, documentName: docById[c.documentId]?.originalName || '', excerpt: c.text.slice(0, 200) + (c.text.length > 200 ? '…' : ''), score: Math.round(c.score * 100) / 100 })) }, 'Answer generated successfully');
+  return ok(res, { answer: result.answer, sourcePages: result.sourcePages, hasEvidence: result.hasEvidence, followUps: result.followUps || [], confidence: result.confidence ?? 0.5, model, documentId: multi ? 'all' : documentId, chunkCount: top.length, sources: top.map((c) => ({ pageNumber: c.pageNumber, chunkIndex: c.chunkIndex, documentId: c.documentId, documentName: docById[c.documentId]?.originalName || '', excerpt: c.text.slice(0, 200) + (c.text.length > 200 ? '…' : ''), score: Math.round(c.score * 100) / 100 })) }, 'Answer generated successfully');
+});
+app.post('/api/ai/compare', protect, async (req, res) => {
+  // Answer one question from TWO documents side by side, then synthesise.
+  const { documentIdA, documentIdB, question } = req.body || {};
+  if (!question?.trim()) return fail(res, 400, 'question is required');
+  if (!isOid(documentIdA)) return fail(res, 400, 'documentIdA must be a valid MongoDB ObjectId');
+  if (!isOid(documentIdB)) return fail(res, 400, 'documentIdB must be a valid MongoDB ObjectId');
+  const docs = [];
+  for (const id of [documentIdA, documentIdB]) {
+    const doc = store.docs.find((d) => d._id === id && d.userId === req.user._id);
+    if (!doc) return fail(res, 404, 'Document not found');
+    if (doc.extractionStatus !== 'extracted') return fail(res, 422, 'Document text has not been extracted');
+    if (!doc.chunkCount) { indexDocument(doc, req.user._id); persistState(); }
+    docs.push(doc);
+  }
+  let model = 'extractive';
+  // Both documents' Gemini upgrades run in parallel (not one after the
+  // other), so worst-case latency stays within the 60 s function limit.
+  const answers = await Promise.all(docs.map(async (doc) => {
+    const chunks = store.chunks.filter((c) => c.documentId === doc._id && c.userId === req.user._id);
+    const result = extractiveAnswer(question, chunks);
+    let answer = result.answer;
+    if (GEMINI_KEY && result.hasEvidence) {
+      const ctx = result.chunks.slice(0, 5).map((c, i) => `[Passage ${i + 1} — Page ${c.pageNumber}]\n${c.text}`).join('\n\n');
+      const ai = await geminiText(`Answer ONLY using the context below. Cite pages as [Page X]. If the context is not enough, say you could not find sufficient information.\n\nCONTEXT:\n${ctx}\n\nQUESTION:\n${question}`);
+      if (ai) { answer = ai.text; model = 'gemini'; }
+    }
+    const top = scoreChunks(question, chunks).slice(0, 5);
+    return {
+      documentId: doc._id,
+      documentName: doc.originalName,
+      answer,
+      hasEvidence: result.hasEvidence,
+      confidence: result.confidence ?? 0.5,
+      sourcePages: result.sourcePages,
+      sources: top.map((c) => ({ pageNumber: c.pageNumber, excerpt: c.text.slice(0, 200) + (c.text.length > 200 ? '…' : ''), score: Math.round(c.score * 100) / 100 })),
+    };
+  }));
+  // Synthesis: one short Gemini paragraph when possible, else extractive.
+  const [a, b] = answers;
+  const extractiveSynthesis = () => {
+    if (a.hasEvidence && b.hasEvidence) return 'Both documents contain relevant evidence.';
+    if (a.hasEvidence) return `${a.documentName} contains relevant evidence (confidence ${a.confidence}); ${b.documentName} does not contain sufficient information.`;
+    if (b.hasEvidence) return `${b.documentName} contains relevant evidence (confidence ${b.confidence}); ${a.documentName} does not contain sufficient information.`;
+    return 'Neither document contains sufficient information to answer this question.';
+  };
+  let synthesis = extractiveSynthesis();
+  if (GEMINI_KEY && (a.hasEvidence || b.hasEvidence)) {
+    const ctxA = a.sources.map((s, i) => `[${a.documentName} — Page ${s.pageNumber}]\n${s.excerpt}`).join('\n\n') || 'No relevant evidence.';
+    const ctxB = b.sources.map((s, i) => `[${b.documentName} — Page ${s.pageNumber}]\n${s.excerpt}`).join('\n\n') || 'No relevant evidence.';
+    const ai = await geminiText(`Write ONE short paragraph (max 3 sentences) comparing what the two documents say about the question below. Use ONLY the context above. Name each document by its name ("${a.documentName}" and "${b.documentName}"). If a document has no relevant evidence, say so plainly. Do not add facts from outside the context.\n\nDOCUMENT "${a.documentName}":\n${ctxA}\n\nDOCUMENT "${b.documentName}":\n${ctxB}\n\nQUESTION:\n${question}`);
+    if (ai) { synthesis = ai.text; model = 'gemini'; }
+  }
+  return ok(res, { question, model, answers, synthesis }, 'Comparison generated successfully');
 });
 app.post('/api/ai/search', protect, (req, res) => {
   const { documentId, query, topK = 5 } = req.body || {};
@@ -755,13 +898,26 @@ app.post('/api/agents/run', protect, async (req, res) => {
   if (intent === 'research') log('research', 15, { note: GEMINI_KEY ? 'External research skipped in demo mode; PDF evidence used.' : 'No Tavily key configured — external research skipped, PDF evidence used.', findings: [] });
   const rag = extractiveAnswer(query, chunks.length ? chunks : []);
   let summary = null, quizQuestions = [], flashcards = [], reportData = null, answer = rag.answer;
+  let runModel = 'extractive';
   if (intent === 'summary' || intent === 'report') {
-    summary = buildSummary(doc);
+    // Gemini first (grounded in the top ~8 passages); extractive on any failure.
+    const passageChunks = ranked.length ? ranked.slice(0, 8) : chunks;
+    const gemSummary = GEMINI_KEY ? await geminiSummary(passageChunks) : null;
+    if (gemSummary) {
+      summary = { ...buildSummary(doc), overview: gemSummary.overview, keyPoints: gemSummary.keyPoints };
+      runModel = 'gemini';
+    } else {
+      summary = buildSummary(doc);
+    }
     answer = summary.overview;
     log('summarization', 30, { keyPointCount: summary.keyPoints.length, sectionCount: summary.sections.length, sourcePages });
   }
   if (intent === 'quiz') {
-    quizQuestions = makeQuiz(top.length ? top : chunks);
+    // Gemini first (grounded in the top ~8 passages); extractive on any failure.
+    const passageChunks = ranked.length ? ranked.slice(0, 8) : chunks;
+    const gemQuiz = GEMINI_KEY ? await geminiQuiz(passageChunks) : null;
+    if (gemQuiz) { quizQuestions = gemQuiz; runModel = 'gemini'; }
+    else quizQuestions = makeQuiz(top.length ? top : chunks);
     answer = `Generated ${quizQuestions.length} study question(s) grounded in pages ${sourcePages.join(', ') || 'N/A'}.`;
     log('questionGeneration', 28, { questionCount: quizQuestions.length, sourcePages });
   }
@@ -778,7 +934,7 @@ app.post('/api/agents/run', protect, async (req, res) => {
     reportData = { title: `Research Report — ${doc.metadata.title || doc.originalName}`, generatedAt: now(), executiveSummary: summary?.overview || answer, keyFindings: summary?.keyPoints?.slice(0, 5) || [], recommendations: ['Review the cited pages for full context.', 'Re-run with a narrower question for deeper detail.'], citations: top.map((c) => ({ pageNumber: c.pageNumber, excerpt: c.text.slice(0, 200) })), externalSources: [] };
     log('report', 20, { title: reportData.title, citationCount: reportData.citations.length, externalSourceCount: 0 });
   }
-  const run = { _id: oid(), userId: req.user._id, documentId, userQuery: query, taskType: intent, status: 'completed', executionPlan: plan, result: { intent, answer, sourcePages, summary, quizQuestions, flashcards, reportData, researchFindings: [], verificationStatus, verificationFeedback: verificationStatus === 'approved' ? 'Claims checked against retrieved PDF passages.' : 'Not enough PDF evidence was retrieved.', confidenceScore }, agentLogs: logs, errors: [], totalTokensUsed: 0, totalDurationMs: Date.now() - started, iterationCount: 0, retryCount: 0, createdAt: now(), updatedAt: now() };
+  const run = { _id: oid(), userId: req.user._id, documentId, userQuery: query, taskType: intent, status: 'completed', executionPlan: plan, result: { intent, answer, sourcePages, summary, quizQuestions, flashcards, reportData, researchFindings: [], verificationStatus, verificationFeedback: verificationStatus === 'approved' ? 'Claims checked against retrieved PDF passages.' : 'Not enough PDF evidence was retrieved.', confidenceScore, model: runModel }, agentLogs: logs, errors: [], totalTokensUsed: 0, totalDurationMs: Date.now() - started, iterationCount: 0, retryCount: 0, createdAt: now(), updatedAt: now() };
   store.runs.unshift(run);
   persistState();
   return ok(res, { runId: run._id, status: run.status, taskType: run.taskType, executionPlan: run.executionPlan, result: run.result, iterationCount: run.iterationCount, totalTokensUsed: run.totalTokensUsed, totalDurationMs: run.totalDurationMs, agentLogs: run.agentLogs, errors: run.errors }, 'Agent workflow completed');
