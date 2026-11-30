@@ -59,10 +59,10 @@ export default function WelcomePage() {
         </div>
       </header>
 
-      {/* Exact ThreeUI SylvaHero, living-green, configured usage. */}
+      {/* ThreeUI SylvaHero, living-green world with DocuMind AI's own words. */}
       <div className="flex-1 min-h-0">
         <SylvaHero
-          variant="living-green"
+          variant="documind"
           headingFont="lexend"
           bodyFont="lexend"
           headingWeight="300"

@@ -712,7 +712,7 @@ export function UnderstoryLandingPage(props: LandingPageProps) {
   return <LandingPageFrame {...props} title="understory — What grows here grows slowly" sourceUrl="/landing-pages/cogniwave.html" />;
 }
 
-export const SYLVA_HERO_VARIANTS = ["living-green", "sakura-sunset", "maple-autumn", "sequoia-mist", "ember-red"] as const;
+export const SYLVA_HERO_VARIANTS = ["living-green", "sakura-sunset", "maple-autumn", "sequoia-mist", "ember-red", "documind"] as const;
 export type SylvaHeroVariant = (typeof SYLVA_HERO_VARIANTS)[number];
 
 export type SylvaHeroProps = LandingPageProps & PageTypographyProps & { variant?: SylvaHeroVariant };
@@ -797,6 +797,17 @@ const SYLVA_HERO_CHROME_TONES: Record<Exclude<SylvaHeroVariant, "living-green">,
     markInk: "#331f22",
     plate: "56, 34, 38",
   },
+  /* DocuMind: the dock glass in the living-green field's own palette. */
+  "documind": {
+    edge: "238, 243, 231",
+    lift: "240, 246, 232",
+    panel: "38, 42, 35",
+    drop: "10, 14, 8",
+    nearPanel: "43, 48, 40",
+    mark: "#eef1e7",
+    markInk: "#23261f",
+    plate: "48, 52, 44",
+  },
 };
 
 function sylvaHeroChromeStyle(tone: SylvaHeroChromeTone) {
@@ -872,6 +883,49 @@ function sylvaHeroChromeStyle(tone: SylvaHeroChromeTone) {
 </style>`;
 }
 
+function replaceTextRequired(source: string, needle: string, replacement: string, label: string) {
+  if (!source.includes(needle)) {
+    throw new Error(`Sylva DocuMind adapter no longer matches the authored page (${label}).`);
+  }
+  return source.replace(needle, replacement);
+}
+
+/**
+ * DocuMind words on the authored Sylva page: the same living-green world,
+ * layout, classes and motion, with every visible Sylva word replaced by
+ * DocuMind AI's own. Only words change — the structure, the scene and the
+ * authored styling stay exactly as written. The photo alt text is left
+ * alone: it describes the mossy photograph, which stays.
+ */
+export function applyDocumindText(source: string) {
+  const replacements: Array<[string, string, string]> = [
+    ["<title>Sylva — Into the living world</title>", "<title>DocuMind AI — Ask your PDFs anything</title>", "page title"],
+    ["<meta name=\"description\" content=\"Restoring wild places through patient design, native planting, and a deeper kind of stewardship.\">", "<meta name=\"description\" content=\"Ask your PDFs anything — grounded, cited answers from nine autonomous AI agents.\">", "meta description"],
+    ["<span>Grove</span>", "<span>Documents</span>", "nav: Documents"],
+    ["<span>Habitats</span>", "<span>AI Chat</span>", "nav: AI Chat"],
+    ["<span>Journal</span>", "<span>Automation</span>", "nav: Automation"],
+    ["aria-hidden=\"true\">SYLVA</div>", "aria-hidden=\"true\">DOCUMIND</div>", "ghost wordmark"],
+    ["<p class=\"label\">Our Ethos</p>", "<p class=\"label\">Agentic AI &amp; Automation</p>", "card eyebrow"],
+    ["<h2>Let the wild lead.</h2>", "<h2>Answers with evidence.</h2>", "card heading"],
+    ["<i style=\"--d:260ms\">Step into</i>", "<i style=\"--d:260ms\">Ask your PDFs</i>", "headline line 1"],
+    ["<i style=\"--d:360ms\">the living world</i>", "<i style=\"--d:360ms\">anything.</i>", "headline line 2"],
+    ["We restore wild places through patient design, native planting, and a deeper kind of stewardship.", "Upload a PDF and get grounded, cited answers from nine autonomous AI agents — plus flashcards, quizzes and full study packs in one click.", "lede"],
+    ["<span class=\"lbl\">Explore the work</span>", "<span class=\"lbl\">Explore the app</span>", "hero button"],
+    ["<dt>Canopy restored</dt><dd>282 ha</dd>", "<dt>Autonomous agents</dt><dd>9 agents</dd>", "stat: agents"],
+    ["<dt>Native species</dt><dd>43 mapped</dd>", "<dt>Automation workflows</dt><dd>4 workflows</dd>", "stat: workflows"],
+    ["<p class=\"label\">Field Note 07</p>", "<p class=\"label\">Study Pack 01</p>", "card 2 eyebrow"],
+    ["<h2>After the Rain</h2>", "<h2>Exam Prep, done.</h2>", "card 2 heading"],
+    ["aria-label=\"Sylva — home\"", "aria-label=\"DocuMind AI — home\"", "home label"],
+    ["aria-label=\"Read about Sylva\"", "aria-label=\"Read about DocuMind AI\"", "about label"],
+    ["aria-label=\"Open field note: After the Rain\"", "aria-label=\"Open study pack: Exam Prep, done.\"", "card 2 label"],
+  ];
+  let out = source;
+  for (const [needle, replacement, label] of replacements) {
+    out = replaceTextRequired(out, needle, replacement, label);
+  }
+  return out;
+}
+
 const SYLVA_HERO_SCENES: Record<Exclude<SylvaHeroVariant, "living-green">, {
   style: string;
   apply: (source: string) => string;
@@ -880,6 +934,9 @@ const SYLVA_HERO_SCENES: Record<Exclude<SylvaHeroVariant, "living-green">, {
   "maple-autumn": { style: MAPLE_AUTUMN_STYLE, apply: applyMapleAutumnVariant },
   "sequoia-mist": { style: SEQUOIA_MIST_STYLE, apply: applySequoiaMistVariant },
   "ember-red": { style: EMBER_RED_STYLE, apply: recolorGreenToRed },
+  /* DocuMind keeps the living-green field, so no field style is needed —
+     only the green dock tone and the words change. */
+  "documind": { style: "", apply: applyDocumindText },
 };
 
 export function buildSylvaHeroDocument(variant: Exclude<SylvaHeroVariant, "living-green">) {
@@ -906,6 +963,7 @@ const SYLVA_HERO_TITLES: Record<SylvaHeroVariant, string> = {
   "maple-autumn": "Sylva — Maple Autumn",
   "sequoia-mist": "Sylva — Sequoia Mist",
   "ember-red": "Sylva — Ember Red",
+  "documind": "DocuMind AI — Ask your PDFs anything",
 };
 
 export function SylvaHero({ variant = "living-green", ...props }: SylvaHeroProps) {
