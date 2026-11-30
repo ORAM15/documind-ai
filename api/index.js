@@ -111,7 +111,26 @@ function chunkText(text, pageNumber, chunkSize = 1000, overlap = 150) {
   return out;
 }
 async function extractPdf(buffer) {
-  // pdfjs-dist v5: legacy build, worker disabled (serverless-safe).
+  // pdf-parse v2: pure JS, no DOMMatrix / worker needed, so it works in
+  // Vercel's Node runtime where pdfjs-dist v5 fails with
+  // "DOMMatrix is not defined". pdfjs is kept only as a fallback.
+  try {
+    const { PDFParse } = await import('pdf-parse');
+    const parser = new PDFParse({ data: buffer });
+    try {
+      const res = await parser.getText();
+      const pages = (res.pages || []).map((p) => {
+        const text = (p.text || '').replace(/\s+/g, ' ').trim();
+        return { pageNumber: p.num, text, wordCount: text ? text.split(/\s+/).filter(Boolean).length : 0 };
+      });
+      let metadata = {};
+      try { const info = await parser.getInfo(); metadata = { title: info?.info?.Title || '', author: info?.info?.Author || '', subject: info?.info?.Subject || '' }; } catch {}
+      return { pages, pageCount: res.total || pages.length, metadata };
+    } finally { try { await parser.destroy(); } catch {} }
+  } catch (e) {
+    if (e?.message?.includes('DOMMatrix')) throw e;
+    // Fall through to pdfjs below.
+  }
   let pdfjs;
   try { pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs'); }
   catch { pdfjs = await import('pdfjs-dist'); }
