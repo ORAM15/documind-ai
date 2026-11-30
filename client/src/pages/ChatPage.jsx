@@ -28,11 +28,12 @@ export default function ChatPage() {
     setExpandedSources((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
 
-  const handleSend = async (e) => {
-    e.preventDefault();
-    if (!input.trim() || !selectedDocumentId || loading) return;
+  const handleSend = async (e, overrideQuestion) => {
+    if (e) e.preventDefault();
+    const raw = overrideQuestion ?? input;
+    if (!raw.trim() || !selectedDocumentId || loading) return;
 
-    const question = input.trim();
+    const question = raw.trim();
     setInput('');
     setError('');
     setMessages((prev) => [...prev, { role: 'user', content: question }]);
@@ -40,7 +41,8 @@ export default function ChatPage() {
 
     try {
       // Auto-index extracted PDFs if the user hasn't indexed them yet
-      if (selectedDoc && (!selectedDoc.chunkCount || selectedDoc.chunkCount === 0) && selectedDoc.extractionStatus === 'extracted') {
+      // (skipped for "All documents" — those are auto-indexed on upload).
+      if (selectedDocumentId !== 'all' && selectedDoc && (!selectedDoc.chunkCount || selectedDoc.chunkCount === 0) && selectedDoc.extractionStatus === 'extracted') {
         await indexDocument(selectedDocumentId);
       }
 
@@ -57,6 +59,8 @@ export default function ChatPage() {
             content: res.answer,
             sourcePages: res.sourcePages || [],
             sources: res.sources || [],
+            followUps: res.followUps || [],
+            confidence: res.confidence,
             mode: 'rag',
           },
         ]);
@@ -101,11 +105,14 @@ export default function ChatPage() {
             {documents.length === 0 ? (
               <option value="">No PDFs uploaded</option>
             ) : (
-              documents.map((d) => (
-                <option key={d._id} value={d._id}>
-                  {d.originalName}
-                </option>
-              ))
+              <>
+                <option value="all">All documents — ask across every PDF</option>
+                {documents.map((d) => (
+                  <option key={d._id} value={d._id}>
+                    {d.originalName}
+                  </option>
+                ))}
+              </>
             )}
           </select>
         </div>
@@ -148,12 +155,16 @@ export default function ChatPage() {
           <div className="h-full flex flex-col items-center justify-center text-center text-zinc-500 dark:text-zinc-400 max-w-md mx-auto">
             <Bot className="w-10 h-10 text-red-500 mb-3" />
             <p className="font-medium text-zinc-800 dark:text-zinc-200">
-              Ask anything about {selectedDoc.originalName}
+              {selectedDocumentId === 'all'
+                ? 'Ask anything across all your PDFs'
+                : `Ask anything about ${selectedDoc.originalName}`}
             </p>
             <p className="text-xs mt-1">
-              {(selectedDoc.chunkCount || 0) === 0
-                ? 'Tip: Index this PDF in PDF Management first for semantic vector search.'
-                : `Indexed with ${selectedDoc.chunkCount} chunks. Answers include page citations.`}
+              {selectedDocumentId === 'all'
+                ? 'Answers cite the document and page each fact came from.'
+                : (selectedDoc.chunkCount || 0) === 0
+                  ? 'Tip: Index this PDF in PDF Management first for semantic vector search.'
+                  : `Indexed with ${selectedDoc.chunkCount} chunks. Answers include page citations.`}
             </p>
           </div>
         ) : (
@@ -192,7 +203,27 @@ export default function ChatPage() {
                           {msg.verificationStatus} ({Math.round((msg.confidenceScore || 0) * 100)}%)
                         </span>
                       )}
+                      {msg.confidence != null && !msg.verificationStatus && (
+                        <span className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-600 dark:text-sky-400 font-medium">
+                          Confidence {Math.round(msg.confidence * 100)}%
+                        </span>
+                      )}
                     </div>
+
+                    {msg.followUps?.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {msg.followUps.map((q, qIdx) => (
+                          <button
+                            key={qIdx}
+                            type="button"
+                            onClick={() => handleSend(null, q)}
+                            className="px-2 py-1 rounded-full text-xs bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 font-medium text-left"
+                          >
+                            {q}
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
                     {msg.sources?.length > 0 && (
                       <div>

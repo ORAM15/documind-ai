@@ -9,7 +9,7 @@
  */
 
 import { create } from 'zustand';
-import { authApi, documentsApi, agentsApi } from '../services/api.js';
+import { authApi, documentsApi, agentsApi, automationsApi, statsApi } from '../services/api.js';
 
 const getInitialDarkMode = () => {
   const saved = localStorage.getItem('documind_theme');
@@ -206,4 +206,47 @@ export const useAppStore = create((set, get) => ({
   },
 
   setActiveRun: (run) => set({ activeRun: run }),
+
+  // ─── Automation Workflows ───────────────────────────────────────────────────
+  automationTemplates: [],
+  automationRuns: [],
+  activeAutomation: null,
+  automationRunning: false,
+  automationError: null,
+
+  fetchAutomations: async () => {
+    try {
+      const { workflows, runs } = await automationsApi.list();
+      set({ automationTemplates: workflows || [], automationRuns: runs || [] });
+    } catch (err) {
+      set({ automationError: err.message });
+    }
+  },
+
+  runAutomation: async (payload) => {
+    set({ automationRunning: true, automationError: null });
+    try {
+      const result = await automationsApi.run(payload);
+      set({ activeAutomation: result, automationRunning: false });
+      await get().fetchAutomations();
+      return result;
+    } catch (err) {
+      set({ automationRunning: false, automationError: err.message });
+      return null;
+    }
+  },
+
+  setActiveAutomation: (run) => set({ activeAutomation: run }),
+
+  // ─── Stats ──────────────────────────────────────────────────────────────────
+  stats: null,
+
+  fetchStats: async () => {
+    try {
+      const stats = await statsApi.get();
+      set({ stats });
+    } catch {
+      // Stats are a nice-to-have; the dashboard still works without them.
+    }
+  },
 }));

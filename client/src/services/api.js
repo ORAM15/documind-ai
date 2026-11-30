@@ -89,4 +89,20 @@ export const agentsApi = {
   getRunById: (runId) => api.get(`/agents/runs/${runId}`).then((r) => r.data.data),
 };
 
+// ─── Automation Workflows API (/api/automations) ──────────────────────────────
+export const automationsApi = {
+  list: () => api.get('/automations').then((r) => r.data.data),
+  run: (payload) => api.post('/automations/run', payload).then((r) => r.data.data),
+  getRunById: (runId) => api.get(`/automations/runs/${runId}`).then((r) => r.data.data),
+};
+
+// ─── Stats + Export API ───────────────────────────────────────────────────────
+export const statsApi = {
+  get: () => api.get('/stats').then((r) => r.data.data),
+};
+
+export const exportApi = {
+  documentMarkdown: (id) => api.get(`/documents/${id}/export`).then((r) => r.data.data),
+};
+
 export default api;

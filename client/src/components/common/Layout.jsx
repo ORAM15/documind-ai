@@ -8,6 +8,7 @@ import {
   Activity,
   BookOpenCheck,
   GraduationCap,
+  Workflow,
   Sun,
   Moon,
   LogOut,
@@ -23,6 +24,7 @@ const NAV_ITEMS = [
   { to: '/agents',    label: 'Agent Activity',     icon: Activity },
   { to: '/reports',   label: 'Research & Reports', icon: BookOpenCheck },
   { to: '/quiz',      label: 'Quiz & Study',       icon: GraduationCap },
+  { to: '/automation', label: 'Agentic Automation', icon: Workflow },
 ];
 
 export default function Layout() {

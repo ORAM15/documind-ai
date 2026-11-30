@@ -11,6 +11,7 @@ import ChatPage from './pages/ChatPage.jsx';
 import AgentActivityPage from './pages/AgentActivityPage.jsx';
 import ReportsPage from './pages/ReportsPage.jsx';
 import QuizPage from './pages/QuizPage.jsx';
+import AutomationPage from './pages/AutomationPage.jsx';
 
 export default function App() {
   const fetchMe = useAppStore((s) => s.fetchMe);
@@ -40,6 +41,7 @@ export default function App() {
           <Route path="agents" element={<AgentActivityPage />} />
           <Route path="reports" element={<ReportsPage />} />
           <Route path="quiz" element={<QuizPage />} />
+          <Route path="automation" element={<AutomationPage />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/dashboard" replace />} />

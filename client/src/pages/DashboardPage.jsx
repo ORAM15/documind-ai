@@ -23,8 +23,10 @@ export default function DashboardPage() {
     docsLoading,
     docsError,
     runs,
+    stats,
     fetchDocuments,
     fetchRuns,
+    fetchStats,
     indexDocument,
     deleteDocument,
     setSelectedDocumentId,
@@ -33,7 +35,8 @@ export default function DashboardPage() {
   useEffect(() => {
     fetchDocuments();
     fetchRuns();
-  }, [fetchDocuments, fetchRuns]);
+    fetchStats();
+  }, [fetchDocuments, fetchRuns, fetchStats]);
 
   const indexedCount = documents.filter((d) => (d.chunkCount || 0) > 0).length;
 
@@ -64,8 +67,29 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {/* Automation banner */}
+      <button
+        type="button"
+        onClick={() => navigate('/automation')}
+        className="w-full text-left bg-gradient-to-r from-red-600 via-rose-600 to-red-700 rounded-2xl p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      >
+        <div>
+          <p className="font-semibold flex items-center gap-2">
+            <Sparkles className="w-5 h-5" />
+            Agentic Automation — one click, a full study pack
+          </p>
+          <p className="text-sm text-red-100 mt-1">
+            Exam Prep, Research Brief, Compliance Review or Deep Dive — a chain of agents
+            summarises, quizzes, flashes cards and verifies, all from your PDF.
+          </p>
+        </div>
+        <span className="px-4 py-2 rounded-xl bg-white text-red-700 text-sm font-semibold shrink-0">
+          Open Automation →
+        </span>
+      </button>
+
       {/* Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex items-center gap-4">
           <div className="w-11 h-11 rounded-xl bg-red-500/10 text-red-600 dark:text-red-400 flex items-center justify-center">
             <FileText className="w-5 h-5" />
@@ -93,6 +117,21 @@ export default function DashboardPage() {
           <div>
             <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Agent Runs</p>
             <p className="text-2xl font-bold text-zinc-900 dark:text-white">{runs.length}</p>
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex items-center gap-4">
+          <div className="w-11 h-11 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center">
+            <Sparkles className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Evidence rate</p>
+            <p className="text-2xl font-bold text-zinc-900 dark:text-white">
+              {stats ? `${Math.round((stats.evidenceRate || 0) * 100)}%` : '—'}
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              {stats ? `avg confidence ${Math.round((stats.avgConfidence || 0) * 100)}%` : 'answers verified against the PDF'}
+            </p>
           </div>
         </div>
       </div>
@@ -131,6 +170,20 @@ export default function DashboardPage() {
                     <p className="font-medium text-zinc-900 dark:text-white truncate">
                       {doc.originalName}
                     </p>
+                    {doc.autoInsights?.overview && (
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5 line-clamp-2">
+                        {doc.autoInsights.overview}
+                      </p>
+                    )}
+                    {doc.autoInsights?.keyTerms?.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {doc.autoInsights.keyTerms.slice(0, 5).map((t, i) => (
+                          <span key={i} className="px-1.5 py-0.5 rounded-full text-[11px] bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+                            {typeof t === 'string' ? t : t.term}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-zinc-500 dark:text-zinc-400">
                       <span>{doc.metadata?.pageCount ?? doc.pageCount ?? 0} pages</span>
                       <span>•</span>
