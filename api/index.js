@@ -514,6 +514,22 @@ app.post('/api/auth/login', async (req, res) => {
   if (!user.isActive) return fail(res, 403, 'This account has been deactivated. Contact support.');
   return ok(res, { token: signToken(user), user: publicUser(user) }, 'Logged in successfully');
 });
+app.post('/api/auth/demo', async (_req, res) => {
+  // One-tap demo sign-in: no email, no password, no form. A single shared
+  // demo account (created once, persisted to Blob like any other user) so
+  // an examiner can open the app and try everything immediately. The demo
+  // password is a random value nobody knows — this endpoint never checks
+  // a password, so knowing the demo email alone cannot log in anywhere else.
+  await ensureLoaded();
+  const DEMO_EMAIL = 'demo@documind.demo';
+  let user = store.users.find((u) => u.email === DEMO_EMAIL);
+  if (!user) {
+    user = { _id: oid(), name: 'Demo User', email: DEMO_EMAIL, passwordHash: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12), role: 'user', isActive: true, isDemo: true, passwordChangedAt: null, createdAt: now() };
+    store.users.push(user);
+    persistState();
+  }
+  return ok(res, { token: signToken(user), user: publicUser(user) }, 'Signed in as demo user');
+});
 app.post('/api/auth/logout', (_req, res) => ok(res, {}, 'Logged out successfully'));
 app.get('/api/auth/me', protect, (req, res) => ok(res, { user: publicUser(req.user) }, 'User profile retrieved'));
 app.patch('/api/auth/update-profile', protect, (req, res) => {

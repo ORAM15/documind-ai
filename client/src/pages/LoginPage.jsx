@@ -1,13 +1,13 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { BrainCircuit, Loader2, AlertCircle } from 'lucide-react';
+import { BrainCircuit, Loader2, AlertCircle, Play } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
 
-  const { login, authLoading, authError, clearAuthError, user } = useAppStore();
+  const { login, demoLogin, authLoading, authError, clearAuthError, user } = useAppStore();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -25,6 +25,11 @@ export default function LoginPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     const ok = await login(email.trim(), password);
+    if (ok) navigate('/dashboard', { replace: true });
+  };
+
+  const handleDemo = async () => {
+    const ok = await demoLogin();
     if (ok) navigate('/dashboard', { replace: true });
   };
 
@@ -49,6 +54,25 @@ export default function LoginPage() {
             <span>{authError}</span>
           </div>
         )}
+
+        <button
+          type="button"
+          onClick={handleDemo}
+          disabled={authLoading}
+          className="w-full py-2.5 px-4 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 font-medium text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+        >
+          {authLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+          {authLoading ? 'Entering demo...' : 'Try the demo — no sign-up needed'}
+        </button>
+        <p className="mt-2 text-center text-[11px] text-zinc-400 dark:text-zinc-500">
+          One tap opens a shared demo account. Your own account keeps your files private.
+        </p>
+
+        <div className="flex items-center gap-3 my-5">
+          <div className="flex-1 h-px bg-zinc-200 dark:bg-zinc-800" />
+          <span className="text-[11px] uppercase tracking-wider text-zinc-400">or sign in</span>
+          <div className="flex-1 h-px bg-zinc-200 dark:bg-zinc-800" />
+        </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

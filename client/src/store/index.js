@@ -74,6 +74,19 @@ export const useAppStore = create((set, get) => ({
     }
   },
 
+  demoLogin: async () => {
+    set({ authLoading: true, authError: null });
+    try {
+      const { token, user } = await authApi.demo();
+      localStorage.setItem('documind_token', token);
+      set({ user, token, authLoading: false, authInitialized: true });
+      return true;
+    } catch (err) {
+      set({ authLoading: false, authError: err.message });
+      return false;
+    }
+  },
+
   register: async (name, email, password, confirmPassword) => {
     set({ authLoading: true, authError: null });
     try {
