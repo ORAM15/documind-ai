@@ -14,6 +14,7 @@ import QuizPage from './pages/QuizPage.jsx';
 import FlashcardsPage from './pages/FlashcardsPage.jsx';
 import ComparePage from './pages/ComparePage.jsx';
 import AutomationPage from './pages/AutomationPage.jsx';
+import WelcomePage from './pages/WelcomePage.jsx';
 
 export default function App() {
   const fetchMe = useAppStore((s) => s.fetchMe);
@@ -28,15 +29,16 @@ export default function App() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
 
+        {/* Public welcome page (exact ThreeUI SylvaHero + DocuMind bar). */}
+        <Route path="/" element={<WelcomePage />} />
+
         <Route
-          path="/"
           element={
             <ProtectedRoute>
               <Layout />
             </ProtectedRoute>
           }
         >
-          <Route index element={<Navigate to="/dashboard" replace />} />
           <Route path="dashboard" element={<DashboardPage />} />
           <Route path="documents" element={<DocumentsPage />} />
           <Route path="chat" element={<ChatPage />} />

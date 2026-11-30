@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { BrainCircuit, Loader2, AlertCircle, Play } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
+import { SylvaLivingWorldScene } from '../shaders/sylva-living-world/SylvaLivingWorldScene.tsx';
 
 export default function RegisterPage() {
   const [name, setName] = useState('');
@@ -44,8 +45,12 @@ export default function RegisterPage() {
   const errorMsg = localError || authError;
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-zinc-50 dark:bg-[#070709]">
-      <div className="w-full max-w-md bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl shadow-xl p-8">
+    <div className="relative min-h-screen flex items-center justify-center p-4 overflow-hidden">
+      {/* Exact ThreeUI living-green world behind DocuMind's own sign-up card. */}
+      <div className="absolute inset-0" aria-hidden="true">
+        <SylvaLivingWorldScene variant="living-green" />
+      </div>
+      <div className="relative z-10 w-full max-w-md bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl shadow-xl p-8">
         <div className="flex flex-col items-center text-center mb-8">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-red-600 via-rose-600 to-black flex items-center justify-center text-white shadow-lg shadow-red-600/30 mb-3">
             <BrainCircuit className="w-7 h-7" />
