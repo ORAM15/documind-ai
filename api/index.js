@@ -10,9 +10,14 @@
  * shapes ({ success, message, data }) as the original, so the React
  * frontend in client/ works unchanged.
  *
- * Storage: in-memory, on the warm function instance (globalThis).
- * That means demo data lives for the session / while Vercel keeps the
- * function warm. It is a demo store, not a permanent database.
+ * Storage: in-memory, on the warm function instance (globalThis), PLUS a
+ * durable copy in a private Vercel Blob store (documind-state.json) when
+ * the project has BLOB_STORE_ID set. On every protected request the
+ * instance loads the Blob state once, so data survives across serverless
+ * instances; every mutation also writes the state back (fire-and-forget,
+ * throttled). When Blob is not configured (local dev) everything still
+ * works memory-only, exactly as before. Blob credentials come from
+ * Vercel OIDC — no token is stored in code or in this file.
  * If GEMINI_API_KEY is set in Vercel, RAG / agents try Gemini first and
  * fall back to the built-in extractive answers below. If no key is set,
  * everything still works from the PDF text itself — no key required.
@@ -42,6 +47,97 @@ const store = (globalThis.__documind_store ||= {
   messages: [],
 });
 
+// ---------- Blob persistence (cross-instance state) ----------
+// Enabled only when the Vercel project has a Blob store connected
+// (BLOB_STORE_ID). The @vercel/blob SDK resolves credentials via Vercel
+// OIDC in that case — no static token is used anywhere. All Blob calls
+// are lazy dynamic imports, so a missing package can never crash startup,
+// and every function below never throws: a down or unconfigured Blob
+// simply means "memory-only", exactly as before.
+const BLOB_ENABLED = !!process.env.BLOB_STORE_ID;
+const STATE_KEY = 'documind-state.json';
+const STATE_KEYS = ['users', 'docs', 'chunks', 'runs', 'automationRuns', 'conversations', 'messages'];
+let stateLoaded = false;
+let loadPromise = null;
+let lastPersistMs = 0;
+let persistInFlight = null;
+let persistPending = false;
+let persistTimer = null;
+
+function serializeState() {
+  const out = {};
+  for (const k of STATE_KEYS) out[k] = store[k];
+  return out;
+}
+
+async function doPersist() {
+  persistInFlight = (async () => {
+    try {
+      const { put } = await import('@vercel/blob');
+      await put(STATE_KEY, JSON.stringify(serializeState()), { access: 'private', addRandomSuffix: false, contentType: 'application/json' });
+      lastPersistMs = Date.now();
+    } catch (e) {
+      console.error('[documind] blob persist failed:', e?.message || e);
+    }
+  })();
+  try { await persistInFlight; } finally {
+    persistInFlight = null;
+    if (persistPending) { persistPending = false; persistState(); }
+  }
+}
+
+// Fire-and-forget: never awaited in the response path, never throws.
+// At most one write per 2 seconds; extra requests collapse into a single
+// trailing write so a burst of mutations costs one Blob write.
+function persistState() {
+  if (!BLOB_ENABLED) return;
+  if (persistInFlight) { persistPending = true; return; }
+  const since = Date.now() - lastPersistMs;
+  if (since < 2000) {
+    persistPending = true;
+    if (!persistTimer) {
+      persistTimer = setTimeout(() => {
+        persistTimer = null;
+        if (persistPending) { persistPending = false; void doPersist(); }
+      }, 2000 - since);
+    }
+    return;
+  }
+  void doPersist();
+}
+
+async function loadState(force = false) {
+  if (!BLOB_ENABLED) return false;
+  if (stateLoaded && !force) return true;
+  if (loadPromise) return loadPromise;
+  loadPromise = (async () => {
+    try {
+      const { list } = await import('@vercel/blob');
+      const { blobs } = await list({ prefix: STATE_KEY });
+      const blob = blobs.find((b) => b.pathname === STATE_KEY) || blobs[0];
+      if (!blob) { stateLoaded = true; return false; }
+      const res = await fetch(blob.downloadUrl);
+      if (!res.ok) throw new Error(`blob fetch failed with HTTP ${res.status}`);
+      const data = await res.json();
+      if (!data || typeof data !== 'object') throw new Error('blob state is not an object');
+      for (const k of STATE_KEYS) if (Array.isArray(data[k])) store[k] = data[k];
+      stateLoaded = true;
+      return true;
+    } catch (e) {
+      console.error('[documind] blob load failed:', e?.message || e);
+      stateLoaded = true; // never retry forever on a broken Blob
+      return false;
+    } finally {
+      loadPromise = null;
+    }
+  })();
+  return loadPromise;
+}
+
+async function ensureLoaded() {
+  if (!stateLoaded) await loadState();
+}
+
 const oid = () => crypto.randomBytes(12).toString('hex');
 const now = () => new Date().toISOString();
 const ok = (res, data, message = 'Success', status = 200) =>
@@ -54,16 +150,31 @@ const publicDoc = (d) => {
   const { extractedPages, ...rest } = d;
   return rest;
 };
-const signToken = (user) => jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+const signToken = (user) => jwt.sign({ id: user._id, name: user.name, email: user.email }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
 
 // ---------- auth ----------
-function protect(req, res, next) {
+async function protect(req, res, next) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : req.cookies?.jwt;
   if (!token) return fail(res, 401, 'No authentication token provided');
   let decoded;
   try { decoded = jwt.verify(token, JWT_SECRET); } catch { return fail(res, 401, 'Invalid authentication token'); }
-  const user = store.users.find((u) => u._id === decoded.id);
+  // Cross-instance: pull the shared Blob state in before looking the user up.
+  await ensureLoaded();
+  let user = store.users.find((u) => u._id === decoded.id);
+  if (!user) {
+    await loadState(true); // another instance may have written newer state
+    user = store.users.find((u) => u._id === decoded.id);
+  }
+  if (!user && decoded.id) {
+    // Self-healing: the token is verified, so rebuild the account from it
+    // instead of logging the user out. The session keeps working; only a
+    // later password login needs the real record back from Blob (the
+    // rebuilt user has no passwordHash).
+    user = { _id: decoded.id, name: decoded.name || 'User', email: decoded.email || '', passwordHash: null, role: 'user', isActive: true, passwordChangedAt: null, createdAt: new Date((decoded.iat || 0) * 1000).toISOString(), restoredFromToken: true };
+    store.users.push(user);
+    persistState();
+  }
   if (!user) return fail(res, 401, 'The user belonging to this token no longer exists');
   if (!user.isActive) return fail(res, 403, 'This account has been deactivated');
   if (user.passwordChangedAt) {
@@ -318,13 +429,16 @@ app.post('/api/auth/register', async (req, res) => {
   if (!passwordOk(password)) return fail(res, 400, 'Password must be at least 8 characters and contain an uppercase letter, a lowercase letter, and a number');
   if (password !== confirmPassword) return fail(res, 400, 'Passwords do not match');
   const em = email.toLowerCase().trim();
+  await ensureLoaded();
   if (store.users.find((u) => u.email === em)) return fail(res, 409, 'An account with this email already exists');
   const user = { _id: oid(), name: name.trim(), email: em, passwordHash: await bcrypt.hash(password, 12), role: 'user', isActive: true, passwordChangedAt: null, createdAt: now() };
   store.users.push(user);
+  persistState();
   return ok(res, { token: signToken(user), user: publicUser(user) }, 'Account created successfully', 201);
 });
 app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body || {};
+  await ensureLoaded();
   const user = store.users.find((u) => u.email === (email || '').toLowerCase().trim());
   if (!user || !(await bcrypt.compare(password || '', user.passwordHash))) return fail(res, 401, 'Invalid email or password');
   if (!user.isActive) return fail(res, 403, 'This account has been deactivated. Contact support.');
@@ -340,6 +454,7 @@ app.patch('/api/auth/update-profile', protect, (req, res) => {
     req.user.email = em;
   }
   if (name) req.user.name = name.trim();
+  persistState();
   return ok(res, { user: publicUser(req.user) }, 'Profile updated successfully');
 });
 app.patch('/api/auth/change-password', protect, async (req, res) => {
@@ -349,6 +464,7 @@ app.patch('/api/auth/change-password', protect, async (req, res) => {
   if (!(await bcrypt.compare(currentPassword || '', req.user.passwordHash))) return fail(res, 401, 'Current password is incorrect');
   req.user.passwordHash = await bcrypt.hash(newPassword, 12);
   req.user.passwordChangedAt = now();
+  persistState();
   return ok(res, { token: signToken(req.user) }, 'Password changed successfully. Please use your new credentials.');
 });
 
@@ -403,6 +519,7 @@ async function processUpload(file, userId) {
   // Auto-index + auto-insights right away, so uploads are usable at once.
   indexDocument(doc, userId);
   doc.autoInsights = computeAutoInsights(doc);
+  persistState();
   return doc;
 }
 app.get('/api/documents', protect, (req, res) => {
@@ -452,6 +569,7 @@ app.post('/api/documents/:id/index', protect, (req, res) => {
   const doc = store.docs.find((d) => d._id === req.params.id && d.userId === req.user._id);
   if (!doc) return fail(res, 404, 'Document not found');
   const count = indexDocument(doc, req.user._id);
+  persistState();
   return ok(res, { chunkCount: count }, `Document indexed successfully — ${count} chunks created`);
 });
 app.delete('/api/documents/:id', protect, (req, res) => {
@@ -460,6 +578,7 @@ app.delete('/api/documents/:id', protect, (req, res) => {
   store.docs.splice(i, 1);
   store.chunks = store.chunks.filter((c) => c.documentId !== req.params.id);
   store.runs = store.runs.filter((r) => r.documentId !== req.params.id);
+  persistState();
   return ok(res, {}, 'Document deleted successfully');
 });
 app.get('/api/documents/:id/export', protect, (req, res) => {
@@ -517,7 +636,9 @@ app.post('/api/ai/ask', protect, async (req, res) => {
   if (multi) {
     docs = store.docs.filter((d) => d.userId === req.user._id && d.extractionStatus === 'extracted');
     if (!docs.length) return fail(res, 404, 'No documents found. Upload a PDF first.');
-    for (const d of docs) { docById[d._id] = d; if (!d.chunkCount) indexDocument(d, req.user._id); }
+    let indexedAny = false;
+    for (const d of docs) { docById[d._id] = d; if (!d.chunkCount) { indexDocument(d, req.user._id); indexedAny = true; } }
+    if (indexedAny) persistState(); // covers the auto-index above when a legacy doc had 0 chunks
     chunks = store.chunks.filter((c) => c.userId === req.user._id && docById[c.documentId]);
   } else {
     const doc = store.docs.find((d) => d._id === documentId && d.userId === req.user._id);
@@ -659,6 +780,7 @@ app.post('/api/agents/run', protect, async (req, res) => {
   }
   const run = { _id: oid(), userId: req.user._id, documentId, userQuery: query, taskType: intent, status: 'completed', executionPlan: plan, result: { intent, answer, sourcePages, summary, quizQuestions, flashcards, reportData, researchFindings: [], verificationStatus, verificationFeedback: verificationStatus === 'approved' ? 'Claims checked against retrieved PDF passages.' : 'Not enough PDF evidence was retrieved.', confidenceScore }, agentLogs: logs, errors: [], totalTokensUsed: 0, totalDurationMs: Date.now() - started, iterationCount: 0, retryCount: 0, createdAt: now(), updatedAt: now() };
   store.runs.unshift(run);
+  persistState();
   return ok(res, { runId: run._id, status: run.status, taskType: run.taskType, executionPlan: run.executionPlan, result: run.result, iterationCount: run.iterationCount, totalTokensUsed: run.totalTokensUsed, totalDurationMs: run.totalDurationMs, agentLogs: run.agentLogs, errors: run.errors }, 'Agent workflow completed');
 });
 app.get('/api/agents/runs', protect, (req, res) => {
@@ -768,6 +890,7 @@ app.post('/api/automations/run', protect, async (req, res) => {
   }
   const run = { _id: oid(), userId: req.user._id, documentId, workflow: wf.id, status: 'completed', pack, stepLogs, totalDurationMs: Date.now() - started, createdAt: now() };
   store.automationRuns.unshift(run);
+  persistState();
   return ok(res, { automationRunId: run._id, workflow: wf.id, status: run.status, pack, stepLogs, totalDurationMs: run.totalDurationMs }, 'Automation workflow completed');
 });
 app.get('/api/automations/runs/:runId', protect, (req, res) => {
@@ -780,7 +903,7 @@ app.get('/api/automations/runs/:runId', protect, (req, res) => {
 app.get('/api/conversations', protect, (req, res) => ok(res, { conversations: store.conversations.filter((c) => c.userId === req.user._id), pagination: { page: 1, limit: 20, total: 0, pages: 0 } }));
 app.post('/api/conversations', protect, (req, res) => {
   const c = { _id: oid(), userId: req.user._id, documentId: req.body?.documentId || null, title: req.body?.title || 'New conversation', isArchived: false, messageCount: 0, createdAt: now(), updatedAt: now() };
-  store.conversations.unshift(c); return ok(res, { conversation: c }, 'Conversation created', 201);
+  store.conversations.unshift(c); persistState(); return ok(res, { conversation: c }, 'Conversation created', 201);
 });
 app.get('/api/conversations/:id', protect, (req, res) => {
   const c = store.conversations.find((x) => x._id === req.params.id && x.userId === req.user._id);
@@ -789,10 +912,11 @@ app.get('/api/conversations/:id', protect, (req, res) => {
 app.patch('/api/conversations/:id', protect, (req, res) => {
   const c = store.conversations.find((x) => x._id === req.params.id && x.userId === req.user._id);
   if (!c) return fail(res, 404, 'Conversation not found');
-  Object.assign(c, req.body || {}, { updatedAt: now() }); return ok(res, { conversation: c });
+  Object.assign(c, req.body || {}, { updatedAt: now() }); persistState(); return ok(res, { conversation: c });
 });
 app.delete('/api/conversations/:id', protect, (req, res) => {
   store.conversations = store.conversations.filter((x) => !(x._id === req.params.id && x.userId === req.user._id));
+  persistState();
   return ok(res, {}, 'Conversation deleted');
 });
 app.get('/api/conversations/:id/messages', protect, (req, res) => ok(res, { messages: store.messages.filter((m) => m.conversationId === req.params.id) }));

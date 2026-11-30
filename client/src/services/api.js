@@ -24,7 +24,11 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
+    // Only a failed session check (/auth/me) means "logged out". A 401 from
+    // any other endpoint must NOT delete the token — that is what used to
+    // turn one failed request into a logged-out dashboard with a red error.
+    const url = error.config?.url || '';
+    if (error.response?.status === 401 && url.includes('/auth/me')) {
       localStorage.removeItem('documind_token');
     }
     const message =

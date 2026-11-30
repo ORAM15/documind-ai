@@ -22,9 +22,9 @@ export default function PdfDropzone({ onUploaded }) {
       return;
     }
 
-    const oversized = files.find((f) => f.size > 50 * 1024 * 1024);
+    const oversized = files.find((f) => f.size > 4 * 1024 * 1024);
     if (oversized) {
-      setLocalError(`"${oversized.name}" exceeds the 50 MB file limit.`);
+      setLocalError(`"${oversized.name}" exceeds the 4 MB file limit for the free demo hosting.`);
       return;
     }
 
@@ -75,7 +75,7 @@ export default function PdfDropzone({ onUploaded }) {
           </p>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
             <FileText className="w-3.5 h-3.5" />
-            Supports multiple PDFs up to 50 MB each
+            Supports multiple PDFs up to 4 MB each
           </p>
         </div>
       </div>

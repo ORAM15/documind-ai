@@ -118,6 +118,9 @@ export const useAppStore = create((set, get) => ({
   setSelectedDocumentId: (id) => set({ selectedDocumentId: id }),
 
   fetchDocuments: async () => {
+    // No token yet (e.g. session still verifying): do not fire an
+    // unauthenticated request that would paint a red auth error on the page.
+    if (!localStorage.getItem('documind_token')) return;
     set({ docsLoading: true, docsError: null });
     try {
       const { documents } = await documentsApi.list({ limit: 50 });
@@ -129,6 +132,13 @@ export const useAppStore = create((set, get) => ({
         selectedDocumentId: stillExists ? currentSelected : documents[0]?._id || null,
       });
     } catch (err) {
+      // A dead/expired session must send the user to the login page,
+      // not leave them on a dashboard with a red auth error.
+      if (/token|authenticated|no longer exists|log in/i.test(err.message || '')) {
+        localStorage.removeItem('documind_token');
+        set({ user: null, token: null, docsLoading: false, docsError: null });
+        return;
+      }
       set({ docsLoading: false, docsError: err.message });
     }
   },
@@ -183,6 +193,7 @@ export const useAppStore = create((set, get) => ({
   agentError: null,
 
   fetchRuns: async (documentId = null) => {
+    if (!localStorage.getItem('documind_token')) return;
     try {
       const params = documentId ? { documentId, limit: 30 } : { limit: 30 };
       const { runs } = await agentsApi.listRuns(params);
@@ -215,6 +226,7 @@ export const useAppStore = create((set, get) => ({
   automationError: null,
 
   fetchAutomations: async () => {
+    if (!localStorage.getItem('documind_token')) return;
     try {
       const { workflows, runs } = await automationsApi.list();
       set({ automationTemplates: workflows || [], automationRuns: runs || [] });
@@ -242,6 +254,7 @@ export const useAppStore = create((set, get) => ({
   stats: null,
 
   fetchStats: async () => {
+    if (!localStorage.getItem('documind_token')) return;
     try {
       const stats = await statsApi.get();
       set({ stats });
