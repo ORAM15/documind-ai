@@ -74,7 +74,7 @@ async function doPersist() {
   persistInFlight = (async () => {
     try {
       const { put } = await import('@vercel/blob');
-      await put(STATE_KEY, JSON.stringify(serializeState()), { access: 'private', addRandomSuffix: false, contentType: 'application/json' });
+      await put(STATE_KEY, JSON.stringify(serializeState()), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'application/json' });
       lastPersistMs = Date.now();
     } catch (e) {
       console.error('[documind] blob persist failed:', e?.message || e);
@@ -112,13 +112,13 @@ async function loadState(force = false) {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     try {
-      const { list } = await import('@vercel/blob');
-      const { blobs } = await list({ prefix: STATE_KEY });
-      const blob = blobs.find((b) => b.pathname === STATE_KEY) || blobs[0];
-      if (!blob) { stateLoaded = true; return false; }
-      const res = await fetch(blob.downloadUrl);
-      if (!res.ok) throw new Error(`blob fetch failed with HTTP ${res.status}`);
-      const data = await res.json();
+      // Use the SDK's get() (authenticated via OIDC, cache bypassed so a
+      // cold instance never reads a stale CDN copy) — a plain fetch of
+      // the list() downloadUrl is refused (403) for a private store.
+      const { get } = await import('@vercel/blob');
+      const result = await get(STATE_KEY, { access: 'private', useCache: false });
+      if (!result || !result.stream) { stateLoaded = true; return false; }
+      const data = JSON.parse(await new Response(result.stream).text());
       if (!data || typeof data !== 'object') throw new Error('blob state is not an object');
       for (const k of STATE_KEYS) if (Array.isArray(data[k])) store[k] = data[k];
       stateLoaded = true;
