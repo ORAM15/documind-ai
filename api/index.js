@@ -111,9 +111,29 @@ function chunkText(text, pageNumber, chunkSize = 1000, overlap = 150) {
   return out;
 }
 async function extractPdf(buffer) {
-  // pdf-parse v2: pure JS, no DOMMatrix / worker needed, so it works in
-  // Vercel's Node runtime where pdfjs-dist v5 fails with
-  // "DOMMatrix is not defined". pdfjs is kept only as a fallback.
+  // pdf2json first: pure JS, no DOMMatrix / worker / native deps, so it
+  // works in Vercel's Node runtime where pdfjs-dist v5 (and pdf-parse v2,
+  // which is built on it) fails live with "DOMMatrix is not defined".
+  // pdf-parse and pdfjs are kept only as fallbacks.
+  try {
+    const { default: PDFParser } = await import('pdf2json');
+    const parser = new PDFParser();
+    const data = await new Promise((resolve, reject) => {
+      parser.on('pdfParser_dataReady', resolve);
+      parser.on('pdfParser_dataError', reject);
+      parser.parseBuffer(buffer);
+    });
+    const pages = (data.Pages || []).map((pg, i) => {
+      const parts = [];
+      for (const t of pg.Texts || []) for (const r of t.R || []) {
+        try { parts.push(decodeURIComponent(r.T || '')); } catch { parts.push(r.T || ''); }
+      }
+      const text = parts.join(' ').replace(/\s+/g, ' ').trim();
+      return { pageNumber: i + 1, text, wordCount: text ? text.split(/\s+/).filter(Boolean).length : 0 };
+    });
+    const metadata = { title: data?.Meta?.Title || '', author: data?.Meta?.Author || '', subject: data?.Meta?.Subject || '' };
+    return { pages, pageCount: pages.length, metadata };
+  } catch {}
   try {
     const { PDFParse } = await import('pdf-parse');
     const parser = new PDFParse({ data: buffer });
@@ -127,10 +147,7 @@ async function extractPdf(buffer) {
       try { const info = await parser.getInfo(); metadata = { title: info?.info?.Title || '', author: info?.info?.Author || '', subject: info?.info?.Subject || '' }; } catch {}
       return { pages, pageCount: res.total || pages.length, metadata };
     } finally { try { await parser.destroy(); } catch {} }
-  } catch (e) {
-    if (e?.message?.includes('DOMMatrix')) throw e;
-    // Fall through to pdfjs below.
-  }
+  } catch {}
   let pdfjs;
   try { pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs'); }
   catch { pdfjs = await import('pdfjs-dist'); }
