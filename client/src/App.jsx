@@ -1,0 +1,49 @@
+import { useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { useAppStore } from './store/index.js';
+import ProtectedRoute from './components/common/ProtectedRoute.jsx';
+import Layout from './components/common/Layout.jsx';
+import LoginPage from './pages/LoginPage.jsx';
+import RegisterPage from './pages/RegisterPage.jsx';
+import DashboardPage from './pages/DashboardPage.jsx';
+import DocumentsPage from './pages/DocumentsPage.jsx';
+import ChatPage from './pages/ChatPage.jsx';
+import AgentActivityPage from './pages/AgentActivityPage.jsx';
+import ReportsPage from './pages/ReportsPage.jsx';
+import QuizPage from './pages/QuizPage.jsx';
+
+export default function App() {
+  const fetchMe = useAppStore((s) => s.fetchMe);
+
+  useEffect(() => {
+    fetchMe();
+  }, [fetchMe]);
+
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
+
+        <Route
+          path="/"
+          element={
+            <ProtectedRoute>
+              <Layout />
+            </ProtectedRoute>
+          }
+        >
+          <Route index element={<Navigate to="/dashboard" replace />} />
+          <Route path="dashboard" element={<DashboardPage />} />
+          <Route path="documents" element={<DocumentsPage />} />
+          <Route path="chat" element={<ChatPage />} />
+          <Route path="agents" element={<AgentActivityPage />} />
+          <Route path="reports" element={<ReportsPage />} />
+          <Route path="quiz" element={<QuizPage />} />
+        </Route>
+
+        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      </Routes>
+    </BrowserRouter>
+  );
+}

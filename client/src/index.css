@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    @apply bg-zinc-50 text-zinc-900 dark:bg-[#070709] dark:text-zinc-100 transition-colors duration-150;
+  }
+
+  .dark body {
+    background-image:
+      radial-gradient(ellipse 80% 50% at 15% -10%, rgba(220, 38, 38, 0.18), transparent 60%),
+      radial-gradient(ellipse 60% 40% at 90% 110%, rgba(159, 18, 57, 0.15), transparent 55%),
+      linear-gradient(180deg, #050507 0%, #0e0608 50%, #050507 100%);
+    background-attachment: fixed;
+  }
+
+  /* Sleek dark crimson scrollbar */
+  .dark ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .dark ::-webkit-scrollbar-track {
+    background: #09090b;
+  }
+  .dark ::-webkit-scrollbar-thumb {
+    background: rgba(220, 38, 38, 0.35);
+    border-radius: 9999px;
+  }
+  .dark ::-webkit-scrollbar-thumb:hover {
+    background: rgba(239, 68, 68, 0.6);
+  }
+}
