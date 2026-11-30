@@ -54,12 +54,14 @@ import {
 } from "../nocturne-hero/NocturneScene";
 import { buildSandboxedPageDocument } from "./sandboxedPageDocument";
 import {
+  EMBER_RED_STYLE,
   MAPLE_AUTUMN_STYLE,
   SAKURA_SUNSET_STYLE,
   SEQUOIA_MIST_STYLE,
   applyMapleAutumnVariant,
   applySakuraSunsetVariant,
   applySequoiaMistVariant,
+  recolorGreenToRed,
 } from "../sylva-living-world/SylvaLivingWorldScene";
 
 export function KageLandingPage(props: LandingPageProps & PageTypographyProps) {
@@ -710,7 +712,7 @@ export function UnderstoryLandingPage(props: LandingPageProps) {
   return <LandingPageFrame {...props} title="understory — What grows here grows slowly" sourceUrl="/landing-pages/cogniwave.html" />;
 }
 
-export const SYLVA_HERO_VARIANTS = ["living-green", "sakura-sunset", "maple-autumn", "sequoia-mist"] as const;
+export const SYLVA_HERO_VARIANTS = ["living-green", "sakura-sunset", "maple-autumn", "sequoia-mist", "ember-red"] as const;
 export type SylvaHeroVariant = (typeof SYLVA_HERO_VARIANTS)[number];
 
 export type SylvaHeroProps = LandingPageProps & PageTypographyProps & { variant?: SylvaHeroVariant };
@@ -783,6 +785,17 @@ const SYLVA_HERO_CHROME_TONES: Record<Exclude<SylvaHeroVariant, "living-green">,
     mark: "#eef3e8",
     markInk: "#26302a",
     plate: "48, 60, 50",
+  },
+  /* Ember red: the same dock glass, retoned to sit in ember light. */
+  "ember-red": {
+    edge: "255, 226, 230",
+    lift: "255, 235, 238",
+    panel: "46, 26, 28",
+    drop: "18, 8, 10",
+    nearPanel: "52, 30, 32",
+    mark: "#f6e8ea",
+    markInk: "#331f22",
+    plate: "56, 34, 38",
   },
 };
 
@@ -866,6 +879,7 @@ const SYLVA_HERO_SCENES: Record<Exclude<SylvaHeroVariant, "living-green">, {
   "sakura-sunset": { style: SAKURA_SUNSET_STYLE, apply: applySakuraSunsetVariant },
   "maple-autumn": { style: MAPLE_AUTUMN_STYLE, apply: applyMapleAutumnVariant },
   "sequoia-mist": { style: SEQUOIA_MIST_STYLE, apply: applySequoiaMistVariant },
+  "ember-red": { style: EMBER_RED_STYLE, apply: recolorGreenToRed },
 };
 
 export function buildSylvaHeroDocument(variant: Exclude<SylvaHeroVariant, "living-green">) {
@@ -891,6 +905,7 @@ const SYLVA_HERO_TITLES: Record<SylvaHeroVariant, string> = {
   "sakura-sunset": "Sylva — Sakura Sunset",
   "maple-autumn": "Sylva — Maple Autumn",
   "sequoia-mist": "Sylva — Sequoia Mist",
+  "ember-red": "Sylva — Ember Red",
 };
 
 export function SylvaHero({ variant = "living-green", ...props }: SylvaHeroProps) {

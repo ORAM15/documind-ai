@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import innerGreenSource from "./sources/inner-green-3d.html?raw";
 import threeRuntime from "./sources/inner-green-assets/three.min.js?raw";
 
-export const SYLVA_LIVING_WORLD_VARIANTS = ["living-green", "sakura-sunset", "maple-autumn", "sequoia-mist"] as const;
+export const SYLVA_LIVING_WORLD_VARIANTS = ["living-green", "sakura-sunset", "maple-autumn", "sequoia-mist", "ember-red"] as const;
 export type SylvaLivingWorldVariant = (typeof SYLVA_LIVING_WORLD_VARIANTS)[number];
 
 export type SylvaLivingWorldSceneProps = {
@@ -399,11 +399,94 @@ export const SEQUOIA_FALLING_SPRITE = `  /* one shed sprig, for the drift throug
     return t;
   }`;
 
+/* Ember-red field: the red twin of the living-green ground (#4a4d44 with
+   its green hue rotated into the red family — see recolorGreenToRed). */
+export const EMBER_RED_BACKGROUND = "#4d444a";
+
+export const EMBER_RED_STYLE = `<style data-threeui-sylva-ember-red>
+html,
+body {
+  background: ${EMBER_RED_BACKGROUND} !important;
+}
+</style>`;
+
+/**
+ * Ember-red adapter: turns every green in the authored living-green world
+ * into the corresponding red — same saturation and lightness, hue rotated
+ * from the green band (55–175°) into the red family (-120°), so a light
+ * moss tint becomes a light rose tint and a dark olive ground becomes a
+ * dark plum-red ground. Whites, blacks, warm lights and the pale
+ * pink-white flowers are untouched, and so is the Three.js runtime: this
+ * runs on the authored HTML only, before the runtime is inlined into the
+ * scene document (and the runtime is never inlined into the hero's
+ * derived document at all — it loads as its own file). The PRNG seeds
+ * (0x3f9a1c7b …) are numbers, not colours, and are left alone.
+ */
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rc = Math.min(1, Math.max(0, r));
+  const gc = Math.min(1, Math.max(0, g));
+  const bc = Math.min(1, Math.max(0, b));
+  const max = Math.max(rc, gc, bc);
+  const min = Math.min(rc, gc, bc);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = max === rc ? (gc - bc) / d + (gc < bc ? 6 : 0) : max === gc ? (bc - rc) / d + 2 : (rc - gc) / d + 4;
+  return [h * 60, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  const [r, g, b] =
+    h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return [r + m, g + m, b + m];
+}
+
+/** Shift one 0–255 colour from green to its red twin, or null if not green. */
+function greenToRedRgb(r: number, g: number, b: number): [number, number, number] | null {
+  const [h, s, l] = rgbToHsl(r / 255, g / 255, b / 255);
+  if (h < 55 || h > 175 || s < 0.03) return null;
+  return hslToRgb((h - 120 + 360) % 360, s, l).map((v) => Math.round(v * 255)) as [number, number, number];
+}
+
+export function recolorGreenToRed(source: string): string {
+  // #rrggbb / #rgb
+  let out = source.replace(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g, (match, hex: string) => {
+    const full = hex.length === 3 ? hex.split("").map((c: string) => c + c).join("") : hex;
+    const next = greenToRedRgb(parseInt(full.slice(0, 2), 16), parseInt(full.slice(2, 4), 16), parseInt(full.slice(4, 6), 16));
+    if (!next) return match;
+    return `#${next.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+  });
+  // rgb() / rgba() — covers CSS, canvas sprites and gradient stops
+  out = out.replace(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(,\s*[\d.]+)?\s*\)/g, (match, rs: string, gs: string, bs: string, alpha: string | undefined) => {
+    const next = greenToRedRgb(Number(rs), Number(gs), Number(bs));
+    if (!next) return match;
+    return alpha === undefined ? `rgb(${next[0]}, ${next[1]}, ${next[2]})` : `rgba(${next[0]}, ${next[1]}, ${next[2]}${alpha})`;
+  });
+  // new THREE.Color(r, g, b) — 0..1 float triples (moss, ground light)
+  out = out.replace(/new THREE\.Color\((\d*\.?\d+),\s*(\d*\.?\d+),\s*(\d*\.?\d+)\)/g, (match, rs: string, gs: string, bs: string) => {
+    const next = greenToRedRgb(Number(rs) * 255, Number(gs) * 255, Number(bs) * 255);
+    if (!next) return match;
+    return `new THREE.Color(${(next[0] / 255).toFixed(3)}, ${(next[1] / 255).toFixed(3)}, ${(next[2] / 255).toFixed(3)})`;
+  });
+  // The scan light's pale base colour: var r = 220, g = 238, b = 202;
+  out = out.replace(/var r = (\d+), g = (\d+), b = (\d+);/g, (match, rs: string, gs: string, bs: string) => {
+    const next = greenToRedRgb(Number(rs), Number(gs), Number(bs));
+    if (!next) return match;
+    return `var r = ${next[0]}, g = ${next[1]}, b = ${next[2]};`;
+  });
+  return out;
+}
+
 const VARIANT_LABELS: Record<SylvaLivingWorldVariant, string> = {
   "living-green": "Interactive procedural moss root world",
   "sakura-sunset": "Interactive mossy Sakura boughs in blossom at dusk",
   "maple-autumn": "Interactive mossy Maple boughs in autumn leaf at dusk",
   "sequoia-mist": "Interactive mossy Sequoia boughs in foliage through grove fog",
+  "ember-red": "Interactive procedural moss root world in ember red",
 };
 
 const VARIANT_BACKGROUNDS: Record<SylvaLivingWorldVariant, string> = {
@@ -411,12 +494,14 @@ const VARIANT_BACKGROUNDS: Record<SylvaLivingWorldVariant, string> = {
   "sakura-sunset": "#3c2c36",
   "maple-autumn": "#313a41",
   "sequoia-mist": "#5f6d63",
+  "ember-red": EMBER_RED_BACKGROUND,
 };
 
 const VARIANT_STYLES: Partial<Record<SylvaLivingWorldVariant, string>> = {
   "sakura-sunset": SAKURA_SUNSET_STYLE,
   "maple-autumn": MAPLE_AUTUMN_STYLE,
   "sequoia-mist": SEQUOIA_MIST_STYLE,
+  "ember-red": EMBER_RED_STYLE,
 };
 
 function replaceRequired(source: string, needle: string, replacement: string, label: string) {
@@ -1494,14 +1579,17 @@ export function applyMapleAutumnVariant(source: string) {
 }
 
 function buildSceneDocument(reducedMotion: boolean, variant: SylvaLivingWorldVariant) {
-  const presentationStart = innerGreenSource.indexOf('<main class="hero" id="hero">');
-  const runtimeStart = innerGreenSource.indexOf('<script src="inner-green-assets/three.min.js"></script>');
+  // Ember-red is recoloured from the authored HTML before anything is cut:
+  // the Three.js runtime is inlined below, and must never be rewritten.
+  const authoredSource = variant === "ember-red" ? recolorGreenToRed(innerGreenSource) : innerGreenSource;
+  const presentationStart = authoredSource.indexOf('<main class="hero" id="hero">');
+  const runtimeStart = authoredSource.indexOf('<script src="inner-green-assets/three.min.js"></script>');
 
   if (presentationStart < 0 || runtimeStart < 0 || runtimeStart <= presentationStart) {
     throw new Error("Sylva scene adapter could not isolate the authored Three.js scene.");
   }
 
-  let documentSource = `${innerGreenSource.slice(0, presentationStart)}${SCENE_ONLY_MARKUP(VARIANT_LABELS[variant])}\n\n${innerGreenSource.slice(runtimeStart)}`
+  let documentSource = `${authoredSource.slice(0, presentationStart)}${SCENE_ONLY_MARKUP(VARIANT_LABELS[variant])}\n\n${authoredSource.slice(runtimeStart)}`
     .replace("<title>Sylva — Into the living world</title>", `<title>${VARIANT_LABELS[variant]}</title>`)
     .replace("</head>", `${SCENE_ONLY_STYLE}${VARIANT_STYLES[variant] ?? ""}</head>`)
     .replace(
