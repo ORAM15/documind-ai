@@ -46,9 +46,9 @@ export default function RegisterPage() {
 
   return (
     <div className="relative min-h-screen flex items-center justify-center p-4 overflow-hidden">
-      {/* Exact ThreeUI living world, recoloured ember-red, behind DocuMind's own sign-up card. */}
+      {/* Exact ThreeUI living-green world behind DocuMind's own sign-up card. */}
       <div className="absolute inset-0" aria-hidden="true">
-        <SylvaLivingWorldScene variant="ember-red" />
+        <SylvaLivingWorldScene variant="living-green" />
       </div>
       <div className="relative z-10 w-full max-w-md bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl shadow-xl p-8">
         <div className="flex flex-col items-center text-center mb-8">

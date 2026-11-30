@@ -59,11 +59,10 @@ export default function WelcomePage() {
         </div>
       </header>
 
-      {/* Exact ThreeUI SylvaHero, ember-red (living-green recoloured red),
-          configured usage. */}
+      {/* Exact ThreeUI SylvaHero, living-green, configured usage. */}
       <div className="flex-1 min-h-0">
         <SylvaHero
-          variant="ember-red"
+          variant="living-green"
           headingFont="lexend"
           bodyFont="lexend"
           headingWeight="300"
