@@ -70,11 +70,43 @@ function serializeState() {
   return out;
 }
 
+// Merge two states by _id (local wins on the same id). A plain overwrite
+// loses data when two instances write in turn — e.g. instance B persisting
+// a state it loaded before instance A added a document. Merging keeps
+// entries from both sides. Known trade-off: a delete on one instance can
+// be resurrected by another instance's older copy; acceptable for a demo.
+function mergeStates(remote, local) {
+  const out = {};
+  for (const k of STATE_KEYS) {
+    const byId = new Map();
+    for (const item of [...(remote[k] || []), ...(local[k] || [])]) {
+      if (!item || typeof item !== 'object') continue;
+      byId.set(item._id || JSON.stringify(item), item);
+    }
+    out[k] = [...byId.values()];
+  }
+  return out;
+}
+
 async function doPersist() {
   persistInFlight = (async () => {
     try {
-      const { put } = await import('@vercel/blob');
-      await put(STATE_KEY, JSON.stringify(serializeState()), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'application/json' });
+      const { put, get } = await import('@vercel/blob');
+      let state = serializeState();
+      // Read-modify-write: merge with whatever is already in Blob so a
+      // concurrent instance's entries are not wiped out. If the read
+      // fails, write the local state as before.
+      try {
+        const remote = await get(STATE_KEY, { access: 'private', useCache: false });
+        if (remote?.stream) {
+          const data = JSON.parse(await new Response(remote.stream).text());
+          if (data && typeof data === 'object') {
+            state = mergeStates(data, state);
+            for (const k of STATE_KEYS) if (Array.isArray(state[k])) store[k] = state[k];
+          }
+        }
+      } catch { /* keep local state */ }
+      await put(STATE_KEY, JSON.stringify(state), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'application/json' });
       lastPersistMs = Date.now();
     } catch (e) {
       console.error('[documind] blob persist failed:', e?.message || e);
@@ -524,7 +556,15 @@ app.post('/api/auth/demo', async (_req, res) => {
   const DEMO_EMAIL = 'demo@documind.demo';
   let user = store.users.find((u) => u.email === DEMO_EMAIL);
   if (!user) {
-    user = { _id: oid(), name: 'Demo User', email: DEMO_EMAIL, passwordHash: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12), role: 'user', isActive: true, isDemo: true, passwordChangedAt: null, createdAt: now() };
+    // A cold instance may have loaded Blob just before another instance
+    // created the demo user — reload once before creating, so two demo
+    // users are never made. The id is fixed so every instance agrees on
+    // the same demo identity even if two are created at the same instant.
+    await loadState(true);
+    user = store.users.find((u) => u.email === DEMO_EMAIL);
+  }
+  if (!user) {
+    user = { _id: 'demo-user', name: 'Demo User', email: DEMO_EMAIL, passwordHash: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12), role: 'user', isActive: true, isDemo: true, passwordChangedAt: null, createdAt: now() };
     store.users.push(user);
     persistState();
   }
