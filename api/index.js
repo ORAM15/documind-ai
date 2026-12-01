@@ -469,7 +469,7 @@ function extractiveAnswer(question, chunks, labelFn) {
   const ranked = scoreChunks(question, chunks);
   const top = ranked.slice(0, 6);
   const cite = typeof labelFn === 'function' ? labelFn : ((c) => `[Page ${c.pageNumber}]`);
-  const noEvidence = { answer: 'I could not find sufficient information in the document to answer this question.', sourcePages: [], chunks: [], hasEvidence: false, followUps: [], confidence: 0.5 };
+  const noEvidence = { answer: 'I could not find sufficient information in the document to answer this question.', lead: '', sourcePages: [], chunks: [], hasEvidence: false, followUps: [], confidence: 0.5 };
   if (!top.length) return noEvidence;
   const bestScore = top[0].score;
   // (b) collect sentences. A chunk's heading is stripped from its first
@@ -513,9 +513,10 @@ function extractiveAnswer(question, chunks, labelFn) {
     .filter((p) => p !== lead)
     .sort((a, b) => a.page - b.page || b.score - a.score)
     .slice(0, 3);
+  const leadText = `${lead.s} ${cite(lead.chunk)}`;
   const answer = supporting.length
-    ? `${lead.s} ${cite(lead.chunk)}\n\nSupporting evidence:\n${supporting.map((p) => `• ${p.s} ${cite(p.chunk)}`).join('\n')}`
-    : `${lead.s} ${cite(lead.chunk)}`;
+    ? `${leadText}\n\nSupporting evidence:\n${supporting.map((p) => `• ${p.s} ${cite(p.chunk)}`).join('\n')}`
+    : leadText;
   const sourcePages = [...new Set(top.map((c) => c.pageNumber))].sort((a, b) => a - b);
   // (f) follow-ups, only from real headings / terms / pages in the evidence.
   const followUps = [];
@@ -530,7 +531,7 @@ function extractiveAnswer(question, chunks, labelFn) {
   if (followUps.length < 3 && headings[1]) followUps.push(`Summarise the section "${headings[1]}".`);
   // (g) confidence from best BM25 score on a 5.0 scale, clamped 0.5–0.95.
   const confidence = Math.round((0.5 + Math.min(bestScore, 5) / 5 * 0.45) * 100) / 100;
-  return { answer, sourcePages, chunks: top, hasEvidence: true, followUps: followUps.slice(0, 3), confidence };
+  return { answer, lead: leadText, sourcePages, chunks: top, hasEvidence: true, followUps: followUps.slice(0, 3), confidence };
 }
 
 // ---------- app ----------
@@ -874,18 +875,29 @@ app.post('/api/ai/compare', protect, async (req, res) => {
       documentId: doc._id,
       documentName: doc.originalName,
       answer,
+      lead: result.lead || '',
       hasEvidence: result.hasEvidence,
       confidence: result.confidence ?? 0.5,
       sourcePages: result.sourcePages,
       sources: top.map((c) => ({ pageNumber: c.pageNumber, excerpt: c.text.slice(0, 200) + (c.text.length > 200 ? '…' : ''), score: Math.round(c.score * 100) / 100 })),
     };
   }));
-  // Synthesis: one short Gemini paragraph when possible, else extractive.
+  // Synthesis: one short Gemini paragraph when possible, else a real
+  // extractive comparison built from each document's own lead sentence —
+  // what each document says, and whether they agree or cover different
+  // ground. Never just "both contain evidence".
   const [a, b] = answers;
+  const stripCite = (s) => (s || '').replace(/\s*\[(?:Page|p\.)\s*\d+\]\s*$/, '').trim();
   const extractiveSynthesis = () => {
-    if (a.hasEvidence && b.hasEvidence) return 'Both documents contain relevant evidence.';
-    if (a.hasEvidence) return `${a.documentName} contains relevant evidence (confidence ${a.confidence}); ${b.documentName} does not contain sufficient information.`;
-    if (b.hasEvidence) return `${b.documentName} contains relevant evidence (confidence ${b.confidence}); ${a.documentName} does not contain sufficient information.`;
+    if (a.hasEvidence && b.hasEvidence) {
+      const shared = [...new Set(words(a.lead))].filter((w) => w.length > 3 && words(b.lead).includes(w));
+      const overlapLine = shared.length
+        ? `Both documents mention ${shared.slice(0, 3).join(', ')}.`
+        : 'They cover different aspects of the question.';
+      return `${a.documentName} says: ${stripCite(a.lead)} ${b.documentName} says: ${stripCite(b.lead)} ${overlapLine}`;
+    }
+    if (a.hasEvidence) return `${a.documentName} answers the question: ${stripCite(a.lead)} ${b.documentName} does not contain sufficient information on this question.`;
+    if (b.hasEvidence) return `${b.documentName} answers the question: ${stripCite(b.lead)} ${a.documentName} does not contain sufficient information on this question.`;
     return 'Neither document contains sufficient information to answer this question.';
   };
   let synthesis = extractiveSynthesis();
