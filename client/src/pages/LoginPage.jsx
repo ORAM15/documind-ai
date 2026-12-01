@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { BrainCircuit, Loader2, AlertCircle, Play, KeyRound } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { BrainCircuit, Loader2, AlertCircle, Play, KeyRound, LogOut } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
 import { SylvaLivingWorldScene } from '../shaders/sylva-living-world/SylvaLivingWorldScene.tsx';
 
@@ -8,20 +8,15 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
 
-  const { login, demoLogin, authLoading, authError, clearAuthError, user } = useAppStore();
+  // The page always loads, even when already signed in — it never
+  // redirects to the dashboard on its own. A signed-in visitor sees a
+  // small banner with "Open dashboard" / "Sign out" instead.
+  const { login, demoLogin, authLoading, authError, clearAuthError, user, logout } = useAppStore();
   const navigate = useNavigate();
-  const location = useLocation();
 
   useEffect(() => {
     clearAuthError();
   }, [clearAuthError]);
-
-  useEffect(() => {
-    if (user) {
-      const dest = location.state?.from?.pathname || '/dashboard';
-      navigate(dest, { replace: true });
-    }
-  }, [user, navigate, location]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -52,6 +47,27 @@ export default function LoginPage() {
             Sign in to your autonomous PDF intelligence workspace
           </p>
         </div>
+
+        {user && (
+          <div className="mb-5 flex items-center justify-between gap-2 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-sm">
+            <span>
+              Signed in as <span className="font-medium">{user.name || user.email}</span>
+            </span>
+            <span className="flex items-center gap-2 shrink-0">
+              <Link to="/dashboard" className="font-medium hover:underline">
+                Open dashboard
+              </Link>
+              <button
+                type="button"
+                onClick={logout}
+                className="flex items-center gap-1 font-medium hover:underline"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign out
+              </button>
+            </span>
+          </div>
+        )}
 
         {authError && (
           <div className="mb-5 flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-sm">

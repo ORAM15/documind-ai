@@ -23,10 +23,8 @@ export default function DashboardPage() {
     docsLoading,
     docsError,
     runs,
-    stats,
     fetchDocuments,
     fetchRuns,
-    fetchStats,
     indexDocument,
     deleteDocument,
     setSelectedDocumentId,
@@ -35,8 +33,7 @@ export default function DashboardPage() {
   useEffect(() => {
     fetchDocuments();
     fetchRuns();
-    fetchStats();
-  }, [fetchDocuments, fetchRuns, fetchStats]);
+  }, [fetchDocuments, fetchRuns]);
 
   const indexedCount = documents.filter((d) => (d.chunkCount || 0) > 0).length;
 
@@ -89,7 +86,7 @@ export default function DashboardPage() {
       </button>
 
       {/* Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex items-center gap-4">
           <div className="w-11 h-11 rounded-xl bg-red-500/10 text-red-600 dark:text-red-400 flex items-center justify-center">
             <FileText className="w-5 h-5" />
@@ -120,20 +117,6 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex items-center gap-4">
-          <div className="w-11 h-11 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center">
-            <Sparkles className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Evidence rate</p>
-            <p className="text-2xl font-bold text-zinc-900 dark:text-white">
-              {stats ? `${Math.round((stats.evidenceRate || 0) * 100)}%` : '—'}
-            </p>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              {stats ? `avg confidence ${Math.round((stats.avgConfidence || 0) * 100)}%` : 'answers verified against the PDF'}
-            </p>
-          </div>
-        </div>
       </div>
 
       {/* Upload */}

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { BrainCircuit, Loader2, AlertCircle, Play } from 'lucide-react';
+import { BrainCircuit, Loader2, AlertCircle, Play, LogOut } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
 import { SylvaLivingWorldScene } from '../shaders/sylva-living-world/SylvaLivingWorldScene.tsx';
 
@@ -11,16 +11,14 @@ export default function RegisterPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [localError, setLocalError] = useState('');
 
-  const { register, demoLogin, authLoading, authError, clearAuthError, user } = useAppStore();
+  // The page always loads, even when already signed in — it never
+  // redirects to the dashboard on its own.
+  const { register, demoLogin, authLoading, authError, clearAuthError, user, logout } = useAppStore();
   const navigate = useNavigate();
 
   useEffect(() => {
     clearAuthError();
   }, [clearAuthError]);
-
-  useEffect(() => {
-    if (user) navigate('/dashboard', { replace: true });
-  }, [user, navigate]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -62,6 +60,27 @@ export default function RegisterPage() {
             Start analyzing PDFs with 9 autonomous AI agents
           </p>
         </div>
+
+        {user && (
+          <div className="mb-5 flex items-center justify-between gap-2 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-sm">
+            <span>
+              Signed in as <span className="font-medium">{user.name || user.email}</span>
+            </span>
+            <span className="flex items-center gap-2 shrink-0">
+              <Link to="/dashboard" className="font-medium hover:underline">
+                Open dashboard
+              </Link>
+              <button
+                type="button"
+                onClick={logout}
+                className="flex items-center gap-1 font-medium hover:underline"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign out
+              </button>
+            </span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="mb-5 flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-sm">

@@ -1,5 +1,5 @@
-import { Link, Navigate, useNavigate } from 'react-router-dom';
-import { BrainCircuit, Play, LogIn } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { BrainCircuit, Play, LogIn, LogOut, ArrowRight } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
 import { SylvaHero } from '../shaders/landing-pages/LandingPages.tsx';
 
@@ -10,18 +10,22 @@ import { SylvaHero } from '../shaders/landing-pages/LandingPages.tsx';
  * "living-green", byte-exact authored page, only the configured
  * typography props applied on top). DocuMind's own bar sits above it —
  * the authored page itself is never rewritten.
+ *
+ * The page always loads, even when signed in — it never redirects to
+ * the dashboard on its own. Signed-in visitors get "Open dashboard"
+ * and "Sign out" in the bar instead of the sign-in buttons.
  */
 export default function WelcomePage() {
-  const { user, demoLogin, authLoading } = useAppStore();
+  const { user, demoLogin, authLoading, logout } = useAppStore();
   const navigate = useNavigate();
-
-  if (user) {
-    return <Navigate to="/dashboard" replace />;
-  }
 
   const handleDemo = async () => {
     const ok = await demoLogin();
     if (ok) navigate('/dashboard', { replace: true });
+  };
+
+  const handleSignOut = async () => {
+    await logout();
   };
 
   return (
@@ -40,22 +44,47 @@ export default function WelcomePage() {
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleDemo}
-            disabled={authLoading}
-            className="px-3.5 py-2 rounded-xl bg-white text-zinc-900 text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-60"
-          >
-            <Play className="w-4 h-4" />
-            Try the demo
-          </button>
-          <Link
-            to="/login"
-            className="px-3.5 py-2 rounded-xl border border-white/20 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5 hover:bg-white/10"
-          >
-            <LogIn className="w-4 h-4" />
-            Sign in
-          </Link>
+          {user ? (
+            <>
+              <span className="text-xs sm:text-sm text-zinc-300 hidden sm:block">
+                Signed in as {user.name || user.email}
+              </span>
+              <Link
+                to="/dashboard"
+                className="px-3.5 py-2 rounded-xl bg-white text-zinc-900 text-xs sm:text-sm font-medium flex items-center gap-1.5"
+              >
+                Open dashboard
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="px-3.5 py-2 rounded-xl border border-white/20 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5 hover:bg-white/10"
+              >
+                <LogOut className="w-4 h-4" />
+                Sign out
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={handleDemo}
+                disabled={authLoading}
+                className="px-3.5 py-2 rounded-xl bg-white text-zinc-900 text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <Play className="w-4 h-4" />
+                Try the demo
+              </button>
+              <Link
+                to="/login"
+                className="px-3.5 py-2 rounded-xl border border-white/20 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5 hover:bg-white/10"
+              >
+                <LogIn className="w-4 h-4" />
+                Sign in
+              </Link>
+            </>
+          )}
         </div>
       </header>
 
