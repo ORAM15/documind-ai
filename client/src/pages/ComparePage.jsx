@@ -163,6 +163,11 @@ export default function ComparePage() {
                       <CheckCircle2 className="w-3 h-3" />
                       Evidence {Math.round((a.confidence || 0) * 100)}%
                     </span>
+                  ) : a.overview ? (
+                    <span className="shrink-0 flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400">
+                      <FileText className="w-3 h-3" />
+                      Overview
+                    </span>
                   ) : (
                     <span className="shrink-0 flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900/90 text-zinc-500">
                       <XCircle className="w-3 h-3" />

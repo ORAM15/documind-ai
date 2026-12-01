@@ -863,6 +863,35 @@ app.post('/api/ai/compare', protect, async (req, res) => {
     if (!doc.chunkCount) { indexDocument(doc, req.user._id); persistState(); }
     docs.push(doc);
   }
+  // "What is the difference / how do these compare?" is not a question
+  // any single sentence in either document answers — sentence retrieval
+  // would just abstain on both sides. For difference/compare questions,
+  // answer from each document's own structure instead: its title, its
+  // section headings and its most frequent terms.
+  const isDifferenceQuestion = /\b(differen\w*|differ\b|compar\w*|contrast\w*|versus|\bvs\b|similar\w*|distinguish\w*)\b/i.test(question || '');
+  if (isDifferenceQuestion) {
+    const qWords = words(question);
+    const overviewFor = (doc) => {
+      const chunks = store.chunks.filter((c) => c.documentId === doc._id && c.userId === req.user._id);
+      const title = (doc.metadata?.title || doc.originalName || '').replace(/\.pdf$/i, '').trim();
+      const headings = [...new Set(chunks.map((c) => c.heading).filter(Boolean))].slice(0, 5);
+      const counts = {};
+      for (const c of chunks) for (const w of words(c.text)) if (w.length > 3) counts[w] = (counts[w] || 0) + 1;
+      const terms = Object.entries(counts).sort((x, y) => y[1] - x[1]).map(([w]) => w).filter((w) => !qWords.includes(w)).slice(0, 5);
+      const parts = [`${doc.originalName} is about "${title}".`];
+      if (headings.length) parts.push(`It covers: ${headings.join('; ')}.`);
+      if (terms.length) parts.push(`Key topics: ${terms.join(', ')}.`);
+      return { title, text: parts.join(' ') };
+    };
+    const ovA = overviewFor(docs[0]);
+    const ovB = overviewFor(docs[1]);
+    const overviewAnswers = docs.map((doc, i) => {
+      const ov = i === 0 ? ovA : ovB;
+      return { documentId: doc._id, documentName: doc.originalName, answer: ov.text, lead: '', overview: true, hasEvidence: false, confidence: 0.5, sourcePages: [], sources: [] };
+    });
+    const synthesis = `${ovA.text} ${ovB.text} Key difference: the two documents are about different things — "${ovA.title}" versus "${ovB.title}".`;
+    return ok(res, { question, model: 'extractive', comparisonType: 'overview', answers: overviewAnswers, synthesis }, 'Comparison generated successfully');
+  }
   let model = 'extractive';
   // Both documents' Gemini upgrades run in parallel (not one after the
   // other), so worst-case latency stays within the 60 s function limit.
