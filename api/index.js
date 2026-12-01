@@ -895,7 +895,9 @@ app.post('/api/ai/compare', protect, async (req, res) => {
   const stripCite = (s) => (s || '').replace(/\s*\[(?:Page|p\.)\s*\d+\]\s*$/, '').trim();
   const extractiveSynthesis = () => {
     if (a.hasEvidence && b.hasEvidence) {
-      const shared = [...new Set(words(a.lead))].filter((w) => w.length > 3 && words(b.lead).includes(w));
+      // Shared terms are computed from the sentences WITHOUT their
+      // "[Page X]" citations, or "page" itself would count as shared.
+      const shared = [...new Set(words(stripCite(a.lead)))].filter((w) => w.length > 3 && words(stripCite(b.lead)).includes(w));
       const overlapLine = shared.length
         ? `Both documents mention ${shared.slice(0, 3).join(', ')}.`
         : 'They cover different aspects of the question.';
