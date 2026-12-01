@@ -501,9 +501,14 @@ function extractiveAnswer(question, chunks, labelFn) {
     const idf = Math.log(1 + (S - df + 0.5) / (df + 0.5));
     for (const x of sentences) if (x.matched.includes(w)) x.score += idf;
   }
-  // (e) relevance floor: best chunk score < 0.5 OR no sentence overlaps the query.
+  // (e) relevance floor: abstain only when NO sentence contains any
+  // question word. (The old rule also required best BM25 score >= 0.5,
+  // but that rejected the most natural questions: when the key word is
+  // the document's main topic — e.g. "water" in a desert-plants PDF —
+  // it appears in every chunk, its IDF collapses, and the score drops
+  // below 0.5 even though the evidence is right there.)
   const maxOverlap = sentences.reduce((m, x) => Math.max(m, x.overlap), 0);
-  if (bestScore < 0.5 || maxOverlap === 0) return noEvidence;
+  if (maxOverlap === 0) return noEvidence;
   // (d) advanced answer shape: lead with the single best sentence (the
   // direct answer), then up to 3 supporting sentences as evidence, in
   // page order so the answer reads coherently instead of as a flat dump.
