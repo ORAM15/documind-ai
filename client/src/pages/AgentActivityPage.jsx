@@ -11,11 +11,13 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
 import { agentsApi } from '../services/api.js';
+import DocumentPicker from '../components/DocumentPicker.jsx';
 
 export default function AgentActivityPage() {
   const {
     documents,
     selectedDocumentId,
+    setSelectedDocumentId,
     runs,
     activeRun,
     agentRunning,
@@ -72,10 +74,17 @@ export default function AgentActivityPage() {
         onSubmit={handleRun}
         className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 space-y-4"
       >
+        <DocumentPicker
+          documents={documents}
+          value={selectedDocumentId}
+          onChange={setSelectedDocumentId}
+          label="Choose a PDF for the agents to work on"
+        />
+
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-6">
             <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-              Instruction / Query ({selectedDoc ? selectedDoc.originalName : 'No PDF selected'})
+              Instruction / Query
             </label>
             <input
               type="text"

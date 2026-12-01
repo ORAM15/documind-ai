@@ -10,11 +10,13 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
+import DocumentPicker from '../components/DocumentPicker.jsx';
 
 export default function FlashcardsPage() {
   const {
     documents,
     selectedDocumentId,
+    setSelectedDocumentId,
     runs,
     agentRunning,
     agentError,
@@ -32,7 +34,17 @@ export default function FlashcardsPage() {
     fetchRuns();
   }, [fetchRuns]);
 
-  const latestRun = runs.find((r) => r.result?.flashcards?.length > 0);
+  // Switching PDFs clears the deck, so you never study cards from the
+  // wrong document. Only the last deck made for the selected PDF is reused.
+  useEffect(() => {
+    setGeneratedCards(null);
+    resetDeck(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDocumentId]);
+
+  const latestRun = runs.find(
+    (r) => r.documentId === selectedDocumentId && r.result?.flashcards?.length > 0
+  );
   const cards = generatedCards ?? latestRun?.result?.flashcards ?? [];
   const card = cards[index];
   const done = cards.length > 0 && Object.keys(known).length + Object.keys(unknown).length >= cards.length;
@@ -83,8 +95,6 @@ export default function FlashcardsPage() {
     resetDeck(shuffled);
   };
 
-  const selectedDoc = documents.find((d) => d._id === selectedDocumentId);
-
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       <div>
@@ -94,13 +104,13 @@ export default function FlashcardsPage() {
         </p>
       </div>
 
-      <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
-        <p className="text-sm text-zinc-600 dark:text-zinc-300">
-          Active PDF:{' '}
-          <span className="font-medium text-zinc-900 dark:text-white">
-            {selectedDoc?.originalName || 'None selected'}
-          </span>
-        </p>
+      <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 space-y-4">
+        <DocumentPicker
+          documents={documents}
+          value={selectedDocumentId}
+          onChange={setSelectedDocumentId}
+          label="Choose a PDF for these flashcards"
+        />
         <button
           type="button"
           onClick={handleGenerate}

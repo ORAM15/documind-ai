@@ -13,6 +13,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
+import InteractiveQuiz from '../components/InteractiveQuiz.jsx';
 
 const ICONS = {
   'exam-prep': GraduationCap,
@@ -219,17 +220,8 @@ export default function AutomationPage() {
           )}
 
           {pack.quizQuestions?.length > 0 && (
-            <Section title={`Quiz (${pack.quizQuestions.length} questions)`}>
-              {pack.quizQuestions.map((q, i) => (
-                <div key={i} className="border-b border-zinc-100 dark:border-zinc-800 pb-2 last:border-0">
-                  <p className="font-medium text-zinc-900 dark:text-white">{i + 1}. {q.question}</p>
-                  <ul className="list-disc pl-5 mt-1">
-                    {(q.options || []).map((o, j) => (
-                      <li key={j} className={o === q.correctAnswer ? 'text-emerald-600 dark:text-emerald-400 font-medium' : ''}>{o}</li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
+            <Section title={`Quiz (${pack.quizQuestions.length} questions) — answer them, then submit for your score`}>
+              <InteractiveQuiz questions={pack.quizQuestions} />
             </Section>
           )}
 

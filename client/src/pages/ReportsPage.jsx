@@ -9,11 +9,13 @@ import {
   FileText,
 } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
+import DocumentPicker from '../components/DocumentPicker.jsx';
 
 export default function ReportsPage() {
   const {
     documents,
     selectedDocumentId,
+    setSelectedDocumentId,
     runs,
     agentRunning,
     agentError,
@@ -109,6 +111,13 @@ export default function ReportsPage() {
         onSubmit={handleGenerate}
         className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 space-y-4"
       >
+        <DocumentPicker
+          documents={documents}
+          value={selectedDocumentId}
+          onChange={setSelectedDocumentId}
+          label="Choose a PDF for this report"
+        />
+
         <div className="flex flex-col md:flex-row gap-3">
           <input
             type="text"
