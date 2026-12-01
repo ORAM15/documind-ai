@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { BrainCircuit, Loader2, AlertCircle, Play } from 'lucide-react';
+import { BrainCircuit, Loader2, AlertCircle, Play, KeyRound } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
 import { SylvaLivingWorldScene } from '../shaders/sylva-living-world/SylvaLivingWorldScene.tsx';
 
@@ -59,6 +59,29 @@ export default function LoginPage() {
             <span>{authError}</span>
           </div>
         )}
+
+        {/* The one viva login: a single shared demo account, printed here so
+            an examiner can type it into the form below. Same account as the
+            one-tap demo button — it can upload any PDF and use every feature. */}
+        <div className="mb-5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-4 text-left">
+          <p className="flex items-center gap-2 text-sm font-semibold text-emerald-800 dark:text-emerald-200">
+            <KeyRound className="w-4 h-4 shrink-0" />
+            Viva sign-in — one login for everyone
+          </p>
+          <p className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">
+            Email: <span className="font-mono font-semibold select-all">demo@documind.demo</span>
+          </p>
+          <p className="mt-1 text-sm text-zinc-700 dark:text-zinc-300">
+            Password: <span className="font-mono font-semibold select-all">DocuMind123</span>
+          </p>
+          <button
+            type="button"
+            onClick={() => { setEmail('demo@documind.demo'); setPassword('DocuMind123'); }}
+            className="mt-3 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:underline"
+          >
+            Fill these into the form below
+          </button>
+        </div>
 
         <button
           type="button"

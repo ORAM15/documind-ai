@@ -549,11 +549,18 @@ app.post('/api/auth/login', async (req, res) => {
 app.post('/api/auth/demo', async (_req, res) => {
   // One-tap demo sign-in: no email, no password, no form. A single shared
   // demo account (created once, persisted to Blob like any other user) so
-  // an examiner can open the app and try everything immediately. The demo
-  // password is a random value nobody knows — this endpoint never checks
-  // a password, so knowing the demo email alone cannot log in anywhere else.
+  // an examiner can open the app and try everything immediately.
+  //
+  // THE ONE VIVA LOGIN: this account also has one fixed password,
+  // 'DocuMind123', printed on the sign-in page, so an examiner can type
+  // it into the normal sign-in form instead of using this button. It is
+  // a shared demo account on purpose — anyone with the link can open it,
+  // exactly like this one-tap button already allowed — and it holds demo
+  // files only. It can do everything a normal account can: upload any
+  // PDF under 4 MB and use every feature on it.
   await ensureLoaded();
   const DEMO_EMAIL = 'demo@documind.demo';
+  const DEMO_PASSWORD = 'DocuMind123';
   let user = store.users.find((u) => u.email === DEMO_EMAIL);
   if (!user) {
     // A cold instance may have loaded Blob just before another instance
@@ -564,8 +571,13 @@ app.post('/api/auth/demo', async (_req, res) => {
     user = store.users.find((u) => u.email === DEMO_EMAIL);
   }
   if (!user) {
-    user = { _id: 'demo-user', name: 'Demo User', email: DEMO_EMAIL, passwordHash: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12), role: 'user', isActive: true, isDemo: true, passwordChangedAt: null, createdAt: now() };
+    user = { _id: 'demo-user', name: 'Demo User', email: DEMO_EMAIL, passwordHash: await bcrypt.hash(DEMO_PASSWORD, 12), role: 'user', isActive: true, isDemo: true, passwordChangedAt: null, createdAt: now() };
     store.users.push(user);
+    persistState();
+  } else if (!(await bcrypt.compare(DEMO_PASSWORD, user.passwordHash || ''))) {
+    // The demo account was created before the fixed viva password existed
+    // (its password was a random value nobody knew). Set the known one.
+    user.passwordHash = await bcrypt.hash(DEMO_PASSWORD, 12);
     persistState();
   }
   return ok(res, { token: signToken(user), user: publicUser(user) }, 'Signed in as demo user');
