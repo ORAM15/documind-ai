@@ -14,6 +14,44 @@ import {
 import { useAppStore } from '../store/index.js';
 import { aiApi, agentsApi } from '../services/api.js';
 
+const AGENT_LABELS = {
+  orchestrator: 'Orchestrator',
+  documentAnalysis: 'Document Analysis',
+  retrieval: 'Retrieval',
+  research: 'Research',
+  answerGeneration: 'Answer Generation',
+  summarization: 'Summarisation',
+  questionGeneration: 'Question Generation',
+  report: 'Report',
+  verification: 'Verification',
+};
+
+const describeLog = (log) => {
+  const out = log.outputSnapshot || {};
+  switch (log.agentName) {
+    case 'orchestrator':
+      return `Plan: ${(out.executionPlan || []).map((a) => AGENT_LABELS[a] || a).join(' → ')}`;
+    case 'documentAnalysis':
+      return `${out.pageCount ?? '?'} pages • relevant pages: ${(out.relevantPages || []).join(', ') || '—'}`;
+    case 'retrieval':
+      return `${out.chunkCount ?? '?'} chunks • pages ${(out.sourcePages || []).join(', ') || '—'}`;
+    case 'research':
+      return out.note || 'External research skipped — PDF evidence used.';
+    case 'answerGeneration':
+      return `Answer checked against pages ${(out.sourcePages || []).join(', ') || '—'}`;
+    case 'summarization':
+      return `${out.keyPointCount ?? '?'} key points • ${out.sectionCount ?? '?'} sections`;
+    case 'questionGeneration':
+      return `${out.questionCount ?? out.flashcardCount ?? '?'} generated`;
+    case 'report':
+      return `${out.citationCount ?? '?'} citations`;
+    case 'verification':
+      return `${out.status || ''} • confidence ${Math.round((out.confidenceScore || 0) * 100)}%`;
+    default:
+      return '';
+  }
+};
+
 export default function ChatPage() {
   const { documents, selectedDocumentId, setSelectedDocumentId, indexDocument } = useAppStore();
   const [mode, setMode] = useState('rag'); // 'rag' | 'agent'
@@ -22,6 +60,7 @@ export default function ChatPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [expandedSources, setExpandedSources] = useState({});
+  const [expandedAgents, setExpandedAgents] = useState({});
 
   const selectedDoc = documents.find((d) => d._id === selectedDocumentId) || null;
 
@@ -77,6 +116,7 @@ export default function ChatPage() {
             sources: res.sources || [],
             followUps: res.followUps || [],
             confidence: res.confidence,
+            model: res.model || 'extractive',
             mode: 'rag',
           },
         ]);
@@ -95,7 +135,10 @@ export default function ChatPage() {
             sourcePages: r.sourcePages || [],
             verificationStatus: r.verificationStatus,
             confidenceScore: r.confidenceScore,
+            model: r.model || 'extractive',
             executionPlan: res.executionPlan || [],
+            agentLogs: res.agentLogs || [],
+            totalDurationMs: res.totalDurationMs,
             mode: 'agent',
           },
         ]);
@@ -224,7 +267,50 @@ export default function ChatPage() {
                           Confidence {Math.round(msg.confidence * 100)}%
                         </span>
                       )}
+                      {msg.model && (
+                        <span className="px-2 py-0.5 rounded-md bg-violet-500/10 text-violet-600 dark:text-violet-400 font-medium">
+                          {msg.model === 'gemini' ? 'Gemini' : 'Extractive'}
+                        </span>
+                      )}
                     </div>
+
+                    {msg.mode === 'agent' && msg.agentLogs?.length > 0 && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedAgents((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                          }
+                          className="text-xs text-zinc-500 dark:text-zinc-400 hover:text-red-500 flex items-center gap-1"
+                        >
+                          {expandedAgents[idx] ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                          {expandedAgents[idx] ? 'Hide' : 'Show'} how the agents worked (
+                          {msg.agentLogs.length} steps
+                          {msg.totalDurationMs != null ? ` • ${msg.totalDurationMs}ms` : ''})
+                        </button>
+                        {expandedAgents[idx] && (
+                          <div className="mt-2 space-y-1.5">
+                            {msg.agentLogs.map((log, lIdx) => (
+                              <div
+                                key={lIdx}
+                                className="p-2 rounded-lg bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-600 dark:text-zinc-300"
+                              >
+                                <span className="font-semibold text-red-500">
+                                  {AGENT_LABELS[log.agentName] || log.agentName}
+                                </span>
+                                {' • '}
+                                {describeLog(log)}
+                                <span className="text-zinc-400"> ({log.durationMs}ms)</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {msg.followUps?.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
@@ -262,7 +348,9 @@ export default function ChatPage() {
                                 key={sIdx}
                                 className="p-2 rounded-lg bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-600 dark:text-zinc-300"
                               >
-                                <span className="font-semibold text-red-500">Page {s.pageNumber}:</span>{' '}
+                                <span className="font-semibold text-red-500">
+                                  {s.documentName ? `${s.documentName} — ` : ''}Page {s.pageNumber}:
+                                </span>{' '}
                                 {s.excerpt}
                               </div>
                             ))}

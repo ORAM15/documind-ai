@@ -472,25 +472,50 @@ function extractiveAnswer(question, chunks, labelFn) {
   const noEvidence = { answer: 'I could not find sufficient information in the document to answer this question.', sourcePages: [], chunks: [], hasEvidence: false, followUps: [], confidence: 0.5 };
   if (!top.length) return noEvidence;
   const bestScore = top[0].score;
-  // (b) collect sentences, scored by query-term overlap AND chunk BM25.
+  // (b) collect sentences. A chunk's heading is stripped from its first
+  // sentence (it is a title, not evidence, and would otherwise inflate
+  // matches). Sentences are scored by IDF-weighted query-term overlap —
+  // rare, specific words (e.g. "CAM") count far more than words that
+  // appear everywhere in the document (e.g. "plants") — plus chunk BM25.
   const q = [...new Set(words(question))];
   const seen = new Set();
   const sentences = [];
   for (const c of top) {
-    for (const s of splitAllSentences(c.text)) {
+    let text = c.text;
+    if (c.heading) {
+      const h = String(c.heading).trim();
+      if (h && text.startsWith(h)) text = text.slice(h.length).trim();
+    }
+    for (const s of splitAllSentences(text)) {
       const key = s.slice(0, 60).toLowerCase();
       if (seen.has(key)) continue; // (c) dedupe near-identical sentences
       seen.add(key);
-      const overlap = q.filter((w) => s.toLowerCase().includes(w)).length;
-      sentences.push({ s, page: c.pageNumber, chunk: c, overlap, score: overlap + c.score / 10 });
+      const lower = s.toLowerCase();
+      const matched = q.filter((w) => lower.includes(w));
+      sentences.push({ s, page: c.pageNumber, chunk: c, overlap: matched.length, matched, score: c.score / 10 });
     }
+  }
+  const S = sentences.length || 1;
+  for (const w of q) {
+    const df = sentences.filter((x) => x.matched.includes(w)).length;
+    const idf = Math.log(1 + (S - df + 0.5) / (df + 0.5));
+    for (const x of sentences) if (x.matched.includes(w)) x.score += idf;
   }
   // (e) relevance floor: best chunk score < 0.5 OR no sentence overlaps the query.
   const maxOverlap = sentences.reduce((m, x) => Math.max(m, x.overlap), 0);
   if (bestScore < 0.5 || maxOverlap === 0) return noEvidence;
-  // (d) pick up to 4 sentences, ordered by page number then score.
-  const picked = sentences.sort((a, b) => a.page - b.page || b.score - a.score).slice(0, 4);
-  const answer = picked.map((p) => `${p.s} ${cite(p.chunk)}`).join(' ');
+  // (d) advanced answer shape: lead with the single best sentence (the
+  // direct answer), then up to 3 supporting sentences as evidence, in
+  // page order so the answer reads coherently instead of as a flat dump.
+  const byScore = [...sentences].sort((a, b) => b.score - a.score);
+  const lead = byScore[0];
+  const supporting = sentences
+    .filter((p) => p !== lead)
+    .sort((a, b) => a.page - b.page || b.score - a.score)
+    .slice(0, 3);
+  const answer = supporting.length
+    ? `${lead.s} ${cite(lead.chunk)}\n\nSupporting evidence:\n${supporting.map((p) => `• ${p.s} ${cite(p.chunk)}`).join('\n')}`
+    : `${lead.s} ${cite(lead.chunk)}`;
   const sourcePages = [...new Set(top.map((c) => c.pageNumber))].sort((a, b) => a - b);
   // (f) follow-ups, only from real headings / terms / pages in the evidence.
   const followUps = [];
