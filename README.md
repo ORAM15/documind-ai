@@ -1,5 +1,7 @@
 # 🧠 DocuMind AI
 
+**Live website: https://documind-ai-taupe-chi.vercel.app**
+
 > Autonomous Multi-Agent PDF Intelligence & Research Platform
 
 DocuMind AI is a MERN-stack application that uses a graph of specialized LLM agents (built with LangGraph.js) to ingest PDF documents, perform deep analysis, conduct external research, generate quizzes, verify outputs, and produce structured reports — all autonomously.
