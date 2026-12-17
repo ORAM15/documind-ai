@@ -1,28 +1,35 @@
-import { Link, useNavigate } from 'react-router-dom';
-import { BrainCircuit, Play, LogIn, LogOut, ArrowRight } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { BrainCircuit, LogIn, LogOut, ArrowRight, ChevronRight } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
+import DemoButton from '../components/common/DemoButton.jsx';
 import { SylvaHero } from '../shaders/landing-pages/LandingPages.tsx';
+
+const AGENT_STRIP = [
+  'Orchestrator',
+  'Document Analysis',
+  'Retrieval',
+  'Research',
+  'Answer Generation',
+  'Summarisation',
+  'Question Generation',
+  'Report',
+  'Verification',
+];
 
 /**
  * Public welcome page.
  *
  * The living world below is the exact ThreeUI <SylvaHero /> (variant
- * "living-green", byte-exact authored page, only the configured
- * typography props applied on top). DocuMind's own bar sits above it —
- * the authored page itself is never rewritten.
+ * "documind", byte-exact authored page, only the configured
+ * typography props applied on top). DocuMind's own bar and demo CTA
+ * overlay sit above it — the authored page itself is never rewritten.
  *
  * The page always loads, even when signed in — it never redirects to
  * the dashboard on its own. Signed-in visitors get "Open dashboard"
  * and "Sign out" in the bar instead of the sign-in buttons.
  */
 export default function WelcomePage() {
-  const { user, demoLogin, authLoading, logout } = useAppStore();
-  const navigate = useNavigate();
-
-  const handleDemo = async () => {
-    const ok = await demoLogin();
-    if (ok) navigate('/dashboard', { replace: true });
-  };
+  const { user, logout } = useAppStore();
 
   const handleSignOut = async () => {
     await logout();
@@ -51,7 +58,7 @@ export default function WelcomePage() {
               </span>
               <Link
                 to="/dashboard"
-                className="px-3.5 py-2 rounded-xl bg-white text-zinc-900 text-xs sm:text-sm font-medium flex items-center gap-1.5"
+                className="demo-cta px-4 py-2 rounded-xl text-white text-xs sm:text-sm font-bold flex items-center gap-1.5"
               >
                 Open dashboard
                 <ArrowRight className="w-4 h-4" />
@@ -67,15 +74,7 @@ export default function WelcomePage() {
             </>
           ) : (
             <>
-              <button
-                type="button"
-                onClick={handleDemo}
-                disabled={authLoading}
-                className="px-3.5 py-2 rounded-xl bg-white text-zinc-900 text-xs sm:text-sm font-medium flex items-center gap-1.5 disabled:opacity-60"
-              >
-                <Play className="w-4 h-4" />
-                Try the demo
-              </button>
+              <DemoButton variant="header" />
               <Link
                 to="/login"
                 className="px-3.5 py-2 rounded-xl border border-white/20 text-white text-xs sm:text-sm font-medium flex items-center gap-1.5 hover:bg-white/10"
@@ -89,7 +88,7 @@ export default function WelcomePage() {
       </header>
 
       {/* ThreeUI SylvaHero, living-green world with DocuMind AI's own words. */}
-      <div className="flex-1 min-h-0">
+      <div className="flex-1 min-h-0 relative">
         <SylvaHero
           variant="documind"
           headingFont="lexend"
@@ -101,6 +100,37 @@ export default function WelcomePage() {
           bodySize={16.5}
           headingLetterSpacing={-0.006}
         />
+
+        {/* Overlay UI only — the Sylva scene underneath is untouched.
+            One unmissable tap into the fully-unlocked demo. */}
+        <div className="absolute inset-x-0 bottom-0 z-10 flex flex-col items-center gap-3 px-4 pb-6 sm:pb-8 pointer-events-none">
+          <div className="hidden md:flex items-center gap-1 flex-wrap justify-center max-w-4xl rounded-full whitespace-nowrap bg-black/45 backdrop-blur-md border border-white/15 px-4 py-2">
+            {AGENT_STRIP.map((name, i) => (
+              <span key={name} className="flex items-center gap-1 text-[10.5px] font-medium text-white/90">
+                {name}
+                {i < AGENT_STRIP.length - 1 && <ChevronRight className="w-3 h-3 text-rose-300" />}
+              </span>
+            ))}
+          </div>
+          <div className="pointer-events-auto page-enter">
+            {user ? (
+              <Link
+                to="/dashboard"
+                className="demo-cta inline-flex items-center justify-center gap-2.5 px-7 py-3.5 text-base sm:text-lg rounded-2xl font-bold text-white"
+              >
+                Open your dashboard
+                <ArrowRight className="w-5 h-5" />
+              </Link>
+            ) : (
+              <DemoButton variant="hero" />
+            )}
+          </div>
+          <p className="text-[11px] sm:text-xs font-medium text-white/85 bg-black/40 backdrop-blur-md rounded-full px-3.5 py-1.5">
+            {user
+              ? 'Everything unlocked · Upload any PDF and try every feature'
+              : 'No sign-up needed · Everything unlocked · Upload any PDF and try every feature'}
+          </p>
+        </div>
       </div>
     </div>
   );

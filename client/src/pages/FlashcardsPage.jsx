@@ -131,7 +131,10 @@ export default function FlashcardsPage() {
 
       {cards.length === 0 ? (
         <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-10 text-center text-sm text-zinc-500 dark:text-zinc-400">
-          No flashcards yet. Pick a PDF above and click &quot;Generate Flashcards&quot;.
+          <Layers className="w-9 h-9 mx-auto text-red-500/70 mb-2" />
+          <p className="font-medium text-zinc-800 dark:text-zinc-100">No flashcards yet</p>
+          <p className="mt-1">Pick a PDF above and click &quot;Generate Flashcards&quot; — then flip
+            each card and mark what you know.</p>
         </div>
       ) : done ? (
         <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-10 text-center space-y-4">
@@ -186,7 +189,7 @@ export default function FlashcardsPage() {
             onClick={() => setFlipped((f) => !f)}
             className="w-full text-left min-h-[220px] bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-6 flex flex-col justify-between hover:border-red-400 dark:hover:border-red-500 transition-all"
           >
-            <div>
+            <div key={`${index}-${flipped}`} className="flip-in">
               <p className="text-[11px] uppercase tracking-wider text-red-600 dark:text-red-400 font-semibold">
                 {flipped ? 'Answer' : 'Question'} • Page {card.page || 1}
               </p>

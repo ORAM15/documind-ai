@@ -36,6 +36,17 @@ export const useAppStore = create((set, get) => ({
     set({ darkMode: next });
   },
 
+  // ─── Toasts (tiny built-in feedback system) ─────────────────────────────────
+  toasts: [],
+  pushToast: (type, message) => {
+    if (!message) return;
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    set((state) => ({ toasts: [...state.toasts.slice(-3), { id, type, message }] }));
+    setTimeout(() => get().dismissToast(id), type === 'error' ? 6000 : 4000);
+  },
+  dismissToast: (id) =>
+    set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
+
   // ─── Auth ───────────────────────────────────────────────────────────────────
   user: null,
   token: localStorage.getItem('documind_token') || null,
@@ -78,6 +89,19 @@ export const useAppStore = create((set, get) => ({
     set({ authLoading: true, authError: null });
     try {
       const { token, user } = await authApi.demo();
+      localStorage.setItem('documind_token', token);
+      set({ user, token, authLoading: false, authInitialized: true });
+      return true;
+    } catch (err) {
+      set({ authLoading: false, authError: err.message });
+      return false;
+    }
+  },
+
+  googleLogin: async (idToken) => {
+    set({ authLoading: true, authError: null });
+    try {
+      const { token, user } = await authApi.google(idToken);
       localStorage.setItem('documind_token', token);
       set({ user, token, authLoading: false, authInitialized: true });
       return true;
@@ -165,9 +189,11 @@ export const useAppStore = create((set, get) => ({
         await documentsApi.uploadMultiple(files);
       }
       await get().fetchDocuments();
+      get().pushToast('success', `Uploaded ${files.length} PDF${files.length > 1 ? 's' : ''} — ready to chat, quiz and summarise.`);
       return true;
     } catch (err) {
       set({ docsLoading: false, docsError: err.message });
+      get().pushToast('error', err.message);
       return false;
     }
   },
@@ -177,9 +203,11 @@ export const useAppStore = create((set, get) => ({
     try {
       const res = await documentsApi.index(id);
       await get().fetchDocuments();
+      get().pushToast('success', 'PDF indexed — the agents can now search inside it.');
       return res;
     } catch (err) {
       set({ docsError: err.message });
+      get().pushToast('error', err.message);
       throw err;
     }
   },
@@ -194,8 +222,12 @@ export const useAppStore = create((set, get) => ({
         selectedDocumentId:
           get().selectedDocumentId === id ? remaining[0]?._id || null : get().selectedDocumentId,
       });
+      get().pushToast('success', 'Document deleted.');
+      return true;
     } catch (err) {
       set({ docsError: err.message });
+      get().pushToast('error', err.message);
+      return false;
     }
   },
 
@@ -222,9 +254,11 @@ export const useAppStore = create((set, get) => ({
       const runResult = await agentsApi.run(payload);
       set({ activeRun: runResult, agentRunning: false });
       await get().fetchRuns();
+      get().pushToast('success', 'Agents finished — your result is ready below.');
       return runResult;
     } catch (err) {
       set({ agentRunning: false, agentError: err.message });
+      get().pushToast('error', err.message);
       return null;
     }
   },
@@ -254,9 +288,11 @@ export const useAppStore = create((set, get) => ({
       const result = await automationsApi.run(payload);
       set({ activeAutomation: result, automationRunning: false });
       await get().fetchAutomations();
+      get().pushToast('success', 'Automation finished — your study pack is ready below.');
       return result;
     } catch (err) {
       set({ automationRunning: false, automationError: err.message });
+      get().pushToast('error', err.message);
       return null;
     }
   },

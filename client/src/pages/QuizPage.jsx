@@ -104,7 +104,10 @@ export default function QuizPage() {
 
       {questions.length === 0 ? (
         <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-10 text-center text-sm text-zinc-500 dark:text-zinc-400">
-          No quiz yet for this PDF. Pick a PDF above and click &quot;Generate Quiz&quot;.
+          <GraduationCap className="w-9 h-9 mx-auto text-red-500/70 mb-2" />
+          <p className="font-medium text-zinc-800 dark:text-zinc-100">No quiz yet for this PDF</p>
+          <p className="mt-1">Pick a PDF above and click &quot;Generate Quiz&quot; — questions come
+            only from that document, and answers stay hidden until you submit.</p>
         </div>
       ) : (
         <div className="space-y-4">

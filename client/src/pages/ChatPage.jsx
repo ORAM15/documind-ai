@@ -12,7 +12,9 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
+import { Link } from 'react-router-dom';
 import { aiApi, agentsApi } from '../services/api.js';
+import { verificationWithConfidence } from '../components/common/verificationLabel.js';
 
 const AGENT_LABELS = {
   orchestrator: 'Orchestrator',
@@ -46,7 +48,7 @@ const describeLog = (log) => {
     case 'report':
       return `${out.citationCount ?? '?'} citations`;
     case 'verification':
-      return `${out.status || ''} • confidence ${Math.round((out.confidenceScore || 0) * 100)}%`;
+      return verificationWithConfidence(out.status, out.confidenceScore);
     default:
       return '';
   }
@@ -63,6 +65,13 @@ export default function ChatPage() {
   const [expandedAgents, setExpandedAgents] = useState({});
 
   const selectedDoc = documents.find((d) => d._id === selectedDocumentId) || null;
+  const isAllDocs = selectedDocumentId === 'all';
+  const hasSelection = isAllDocs || Boolean(selectedDoc);
+  const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, loading]);
 
   // Deep link from the Documents outline: ?doc=<id>&q=<question>
   const [searchParams, setSearchParams] = useSearchParams();
@@ -206,25 +215,48 @@ export default function ChatPage() {
 
       {/* Messages Area */}
       <div className="flex-1 p-5 overflow-y-auto space-y-4">
-        {!selectedDoc ? (
-          <div className="h-full flex items-center justify-center text-sm text-zinc-500 dark:text-zinc-400">
-            Upload and select a PDF document to start asking questions.
+        {!hasSelection ? (
+          <div className="h-full flex flex-col items-center justify-center text-center gap-2 text-sm text-zinc-500 dark:text-zinc-400 px-4">
+            <Bot className="w-10 h-10 text-red-500/70" />
+            <p className="font-medium text-zinc-800 dark:text-zinc-100">No PDF selected yet</p>
+            <p>
+              <Link to="/documents" className="text-red-600 dark:text-red-400 font-medium hover:underline">
+                Upload a PDF
+              </Link>{' '}
+              first, then come back and ask it anything — answers cite the exact pages.
+            </p>
           </div>
         ) : messages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center text-zinc-500 dark:text-zinc-400 max-w-md mx-auto">
             <Bot className="w-10 h-10 text-red-500 mb-3" />
             <p className="font-medium text-zinc-800 dark:text-zinc-200">
-              {selectedDocumentId === 'all'
+              {isAllDocs
                 ? 'Ask anything across all your PDFs'
                 : `Ask anything about ${selectedDoc.originalName}`}
             </p>
             <p className="text-xs mt-1">
-              {selectedDocumentId === 'all'
+              {isAllDocs
                 ? 'Answers cite the document and page each fact came from.'
                 : (selectedDoc.chunkCount || 0) === 0
                   ? 'Tip: Index this PDF in PDF Management first for semantic vector search.'
                   : `Indexed with ${selectedDoc.chunkCount} chunks. Answers include page citations.`}
             </p>
+            <div className="flex flex-wrap justify-center gap-2 mt-4">
+              {[
+                'Summarise this document in simple words',
+                'What are the key points?',
+                'What should I study first?',
+              ].map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => handleSend(null, q)}
+                  className="px-3 py-1.5 rounded-full text-xs font-medium bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           messages.map((msg, idx) => (
@@ -259,7 +291,7 @@ export default function ChatPage() {
                       )}
                       {msg.verificationStatus && (
                         <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium">
-                          {msg.verificationStatus} ({Math.round((msg.confidenceScore || 0) * 100)}%)
+                          {verificationWithConfidence(msg.verificationStatus, msg.confidenceScore)}
                         </span>
                       )}
                       {msg.confidence != null && !msg.verificationStatus && (
@@ -269,7 +301,7 @@ export default function ChatPage() {
                       )}
                       {msg.model && (
                         <span className="px-2 py-0.5 rounded-md bg-violet-500/10 text-violet-600 dark:text-violet-400 font-medium">
-                          {msg.model === 'gemini' ? 'Gemini' : 'Extractive'}
+                          {msg.model === 'gemini' ? 'AI model' : 'Extractive — from your PDF'}
                         </span>
                       )}
                     </div>
@@ -371,6 +403,7 @@ export default function ChatPage() {
           ))
         )}
 
+        <div ref={messagesEndRef} />
         {loading && (
           <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
             <Loader2 className="w-4 h-4 animate-spin text-red-500" />

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
 import PdfDropzone from '../components/document/PdfDropzone.jsx';
+import AgentPipeline from '../components/AgentPipeline.jsx';
 
 export default function DashboardPage() {
   const navigate = useNavigate();
@@ -42,6 +43,12 @@ export default function DashboardPage() {
     navigate('/documents');
   };
 
+  const handleDelete = (doc) => {
+    if (window.confirm(`Delete "${doc.originalName}"? This cannot be undone.`)) {
+      deleteDocument(doc._id);
+    }
+  };
+
   const handleIndex = async (id) => {
     setIndexingId(id);
     try {
@@ -64,30 +71,12 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Automation banner */}
-      <button
-        type="button"
-        onClick={() => navigate('/automation')}
-        className="w-full text-left bg-gradient-to-r from-red-600 via-rose-600 to-red-700 rounded-2xl p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-      >
-        <div>
-          <p className="font-semibold flex items-center gap-2">
-            <Sparkles className="w-5 h-5" />
-            Agentic Automation — one click, a full study pack
-          </p>
-          <p className="text-sm text-red-100 mt-1">
-            Exam Prep, Research Brief, Compliance Review or Deep Dive — a chain of agents
-            summarises, quizzes, flashes cards and verifies, all from your PDF.
-          </p>
-        </div>
-        <span className="px-4 py-2 rounded-xl bg-white text-red-700 text-sm font-semibold shrink-0">
-          Open Automation →
-        </span>
-      </button>
+      {/* 9-agent pipeline + automation workflows — first thing an examiner sees. */}
+      <AgentPipeline />
 
       {/* Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex items-center gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 stagger">
+        <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex items-center gap-4 card-hover">
           <div className="w-11 h-11 rounded-xl bg-red-500/10 text-red-600 dark:text-red-400 flex items-center justify-center">
             <FileText className="w-5 h-5" />
           </div>
@@ -97,7 +86,7 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex items-center gap-4">
+        <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex items-center gap-4 card-hover">
           <div className="w-11 h-11 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
             <Sparkles className="w-5 h-5" />
           </div>
@@ -107,7 +96,7 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex items-center gap-4">
+        <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 flex items-center gap-4 card-hover">
           <div className="w-11 h-11 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center">
             <Activity className="w-5 h-5" />
           </div>
@@ -136,9 +125,20 @@ export default function DashboardPage() {
           {docsLoading && <Loader2 className="w-4 h-4 animate-spin text-red-500" />}
         </div>
 
-        {documents.length === 0 ? (
-          <div className="p-10 text-center text-sm text-zinc-500 dark:text-zinc-400">
-            No PDFs uploaded yet. Drop a PDF above to get started.
+        {docsLoading && documents.length === 0 ? (
+          <div className="p-5 space-y-3" aria-label="Loading your documents">
+            <div className="skeleton h-14 w-full" />
+            <div className="skeleton h-14 w-5/6" />
+            <div className="skeleton h-14 w-4/6" />
+          </div>
+        ) : documents.length === 0 ? (
+          <div className="p-10 text-center space-y-2">
+            <FileText className="w-9 h-9 mx-auto text-red-500/70" />
+            <p className="font-medium text-zinc-800 dark:text-zinc-100">No PDFs here yet</p>
+            <p className="text-sm text-zinc-500 dark:text-zinc-400 max-w-sm mx-auto">
+              Drop a PDF in the box above — then chat with it, generate a quiz and
+              flashcards, or run a one-click automation workflow on it.
+            </p>
           </div>
         ) : (
           <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
@@ -218,7 +218,7 @@ export default function DashboardPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => deleteDocument(doc._id)}
+                      onClick={() => handleDelete(doc)}
                       className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50"
                       title="Delete document"
                     >

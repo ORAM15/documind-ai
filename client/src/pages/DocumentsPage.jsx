@@ -24,6 +24,8 @@ export default function DocumentsPage() {
     indexDocument,
     deleteDocument,
     docsError,
+    docsLoading,
+    pushToast,
   } = useAppStore();
 
   const navigate = useNavigate();
@@ -119,10 +121,17 @@ export default function DocumentsPage() {
       a.download = `${(selectedDoc.originalName || 'document').replace(/\.pdf$/i, '')}.md`;
       a.click();
       URL.revokeObjectURL(url);
+      pushToast('success', 'Markdown download started.');
     } catch (err) {
       setPageError(err.message);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleDelete = (doc) => {
+    if (window.confirm(`Delete "${doc.originalName}"? This cannot be undone.`)) {
+      deleteDocument(doc._id);
     }
   };
 
@@ -155,8 +164,15 @@ export default function DocumentsPage() {
           <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 px-2 pb-1">
             Uploaded PDFs ({documents.length})
           </h2>
-          {documents.length === 0 ? (
-            <p className="text-sm text-zinc-500 dark:text-zinc-400 px-2 py-4">No PDFs yet.</p>
+          {docsLoading && documents.length === 0 ? (
+            <div className="space-y-2 px-1 py-2" aria-label="Loading your documents">
+              <div className="skeleton h-12 w-full" />
+              <div className="skeleton h-12 w-5/6" />
+            </div>
+          ) : documents.length === 0 ? (
+            <p className="text-sm text-zinc-500 dark:text-zinc-400 px-2 py-4">
+              No PDFs yet — drop one in the box above and it will appear here.
+            </p>
           ) : (
             documents.map((doc) => {
               const active = doc._id === selectedDocumentId;
@@ -186,7 +202,7 @@ export default function DocumentsPage() {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      deleteDocument(doc._id);
+                      handleDelete(doc);
                     }}
                     className="p-1 rounded-lg text-zinc-400 hover:text-rose-500"
                     title="Delete"
@@ -202,8 +218,11 @@ export default function DocumentsPage() {
         {/* Page Viewer */}
         <div className="lg:col-span-8 bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl flex flex-col min-h-[480px]">
           {!selectedDoc ? (
-            <div className="flex-1 flex items-center justify-center p-8 text-sm text-zinc-500 dark:text-zinc-400">
-              Select a document to view its extracted pages.
+            <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-zinc-500 dark:text-zinc-400">
+              <FileText className="w-9 h-9 text-red-500/70" />
+              <p className="font-medium text-zinc-800 dark:text-zinc-100">Nothing selected yet</p>
+              <p>Upload a PDF above, or pick one from the list, to read its pages,
+                see its outline and index it for the AI agents.</p>
             </div>
           ) : (
             <>
@@ -312,9 +331,14 @@ export default function DocumentsPage() {
               {/* Extracted Page Text */}
               <div className="flex-1 p-5 overflow-y-auto">
                 {pageLoading ? (
-                  <div className="flex items-center justify-center py-12 text-zinc-500">
-                    <Loader2 className="w-5 h-5 animate-spin mr-2" />
-                    Loading page {pageNumber}...
+                  <div className="space-y-3 py-4" aria-label={`Loading page ${pageNumber}`}>
+                    <p className="flex items-center gap-2 text-sm text-zinc-500">
+                      <Loader2 className="w-4 h-4 animate-spin text-red-500" />
+                      Loading page {pageNumber}…
+                    </p>
+                    <div className="skeleton h-4 w-full" />
+                    <div className="skeleton h-4 w-11/12" />
+                    <div className="skeleton h-4 w-4/6" />
                   </div>
                 ) : pageError ? (
                   <div className="text-sm text-rose-500">{pageError}</div>

@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
+import { Link } from 'react-router-dom';
 import { aiApi } from '../services/api.js';
 
 export default function ComparePage() {
@@ -131,7 +132,14 @@ export default function ComparePage() {
 
       {documents.length < 2 && (
         <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-6 text-sm text-zinc-500 dark:text-zinc-400">
-          Upload at least two PDFs to compare them.
+          <Scale className="w-8 h-8 text-red-500/70 mb-2" />
+          <p className="font-medium text-zinc-800 dark:text-zinc-100">You need two PDFs to compare</p>
+          <p className="mt-1">
+            <Link to="/documents" className="text-red-600 dark:text-red-400 font-medium hover:underline">
+              Upload another PDF
+            </Link>{' '}
+            ({documents.length} uploaded so far), then ask both documents the same question here.
+          </p>
         </div>
       )}
 
@@ -141,7 +149,7 @@ export default function ComparePage() {
             <div className="bg-gradient-to-br from-red-600 via-rose-600 to-black text-white rounded-2xl p-5">
               <p className="text-xs uppercase tracking-wider opacity-80 flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5" />
-                Comparison {result.model === 'gemini' ? '• Gemini' : '• Extractive'}
+                Comparison {result.model === 'gemini' ? '• AI model' : '• Extractive — from your PDFs'}
               </p>
               <p className="mt-2 text-sm leading-relaxed">{result.synthesis}</p>
             </div>

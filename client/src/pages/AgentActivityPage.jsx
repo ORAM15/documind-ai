@@ -12,6 +12,7 @@ import {
 import { useAppStore } from '../store/index.js';
 import { agentsApi } from '../services/api.js';
 import DocumentPicker from '../components/DocumentPicker.jsx';
+import { verificationWithConfidence } from '../components/common/verificationLabel.js';
 
 export default function AgentActivityPage() {
   const {
@@ -25,6 +26,7 @@ export default function AgentActivityPage() {
     fetchRuns,
     runWorkflow,
     setActiveRun,
+    pushToast,
   } = useAppStore();
 
   const [query, setQuery] = useState('');
@@ -46,17 +48,26 @@ export default function AgentActivityPage() {
     });
   };
 
+  const [refreshing, setRefreshing] = useState(false);
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await fetchRuns();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const handleSelectRun = async (runId) => {
     try {
       const { run } = await agentsApi.getRunById(runId);
       setActiveRun(run);
-    } catch {
-      // fallback to list item
+    } catch (err) {
+      pushToast('error', `Could not open that run: ${err.message}`);
     }
   };
 
   const displayedRun = activeRun || runs[0] || null;
-  const selectedDoc = documents.find((d) => d._id === selectedDocumentId);
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
@@ -157,16 +168,17 @@ export default function AgentActivityPage() {
             </h2>
             <button
               type="button"
-              onClick={() => fetchRuns()}
+              onClick={handleRefresh}
               className="text-zinc-400 hover:text-red-500"
               title="Refresh"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
           </div>
           {runs.length === 0 ? (
             <p className="text-sm text-zinc-500 dark:text-zinc-400 px-2 py-4">
-              No agent runs recorded yet.
+              No agent runs yet — write an instruction above and press
+              &quot;Run Agents&quot; to watch the 9 agents work.
             </p>
           ) : (
             runs.map((r) => {
@@ -219,8 +231,10 @@ export default function AgentActivityPage() {
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">Verification</p>
                   <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
                     <ShieldCheck className="w-4 h-4" />
-                    {displayedRun.result?.verificationStatus || 'pending'} (
-                    {Math.round((displayedRun.result?.confidenceScore || 0) * 100)}%)
+                    {verificationWithConfidence(
+                      displayedRun.result?.verificationStatus,
+                      displayedRun.result?.confidenceScore
+                    )}
                   </p>
                 </div>
                 <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-900/70">

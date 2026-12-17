@@ -15,6 +15,7 @@ import FlashcardsPage from './pages/FlashcardsPage.jsx';
 import ComparePage from './pages/ComparePage.jsx';
 import AutomationPage from './pages/AutomationPage.jsx';
 import WelcomePage from './pages/WelcomePage.jsx';
+import Toasts from './components/common/Toasts.jsx';
 
 export default function App() {
   const fetchMe = useAppStore((s) => s.fetchMe);
@@ -25,6 +26,7 @@ export default function App() {
 
   return (
     <BrowserRouter>
+      <Toasts />
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />

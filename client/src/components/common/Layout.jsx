@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
 import {
   BrainCircuit,
   LayoutDashboard,
@@ -34,6 +34,7 @@ const NAV_ITEMS = [
 export default function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
 
   const {
     user,
@@ -59,7 +60,7 @@ export default function Layout() {
     `flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
       isActive
         ? 'bg-gradient-to-br from-red-600 via-rose-600 to-black text-white shadow-sm shadow-red-600/30'
-        : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-red-950/30/70'
+        : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-red-950/30/70 hover:translate-x-0.5'
     }`;
 
   return (
@@ -79,7 +80,7 @@ export default function Layout() {
         }`}
       >
         <div className="h-16 px-5 flex items-center justify-between border-b border-zinc-200 dark:border-red-950/50">
-          <div className="flex items-center gap-2.5">
+          <Link to="/dashboard" className="flex items-center gap-2.5" title="Go to dashboard">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-red-600 via-rose-600 to-black flex items-center justify-center text-white shadow-md shadow-red-600/25">
               <BrainCircuit className="w-5 h-5" />
             </div>
@@ -91,7 +92,7 @@ export default function Layout() {
                 AI
               </span>
             </div>
-          </div>
+          </Link>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
@@ -159,7 +160,7 @@ export default function Layout() {
             <div className="hidden sm:flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
               <span>Active PDF:</span>
               <select
-                value={selectedDocumentId || ''}
+                value={selectedDocumentId === 'all' ? '' : selectedDocumentId || ''}
                 onChange={(e) => setSelectedDocumentId(e.target.value || null)}
                 className="bg-zinc-100 dark:bg-zinc-900/90 border border-zinc-200 dark:border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 max-w-[240px] focus:outline-none focus:ring-2 focus:ring-red-500"
               >
@@ -190,7 +191,9 @@ export default function Layout() {
 
         {/* Page Body */}
         <main className="flex-1 p-4 lg:p-6 overflow-y-auto">
-          <Outlet />
+          <div key={location.pathname} className="page-enter">
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

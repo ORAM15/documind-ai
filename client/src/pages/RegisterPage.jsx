@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { BrainCircuit, Loader2, AlertCircle, Play, LogOut } from 'lucide-react';
+import { BrainCircuit, Loader2, AlertCircle, LogOut } from 'lucide-react';
 import { useAppStore } from '../store/index.js';
+import DemoButton from '../components/common/DemoButton.jsx';
+import GoogleButton from '../components/common/GoogleButton.jsx';
 import { SylvaLivingWorldScene } from '../shaders/sylva-living-world/SylvaLivingWorldScene.tsx';
 
 export default function RegisterPage() {
@@ -13,7 +15,7 @@ export default function RegisterPage() {
 
   // The page always loads, even when already signed in — it never
   // redirects to the dashboard on its own.
-  const { register, demoLogin, authLoading, authError, clearAuthError, user, logout } = useAppStore();
+  const { register, authLoading, authError, clearAuthError, user, logout } = useAppStore();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -35,10 +37,6 @@ export default function RegisterPage() {
     if (ok) navigate('/dashboard', { replace: true });
   };
 
-  const handleDemo = async () => {
-    const ok = await demoLogin();
-    if (ok) navigate('/dashboard', { replace: true });
-  };
 
   const errorMsg = localError || authError;
 
@@ -48,7 +46,7 @@ export default function RegisterPage() {
       <div className="absolute inset-0" aria-hidden="true">
         <SylvaLivingWorldScene variant="living-green" />
       </div>
-      <div className="relative z-10 w-full max-w-md bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl shadow-xl p-8">
+      <div className="page-enter relative z-10 w-full max-w-md bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl shadow-xl p-8">
         <div className="flex flex-col items-center text-center mb-8">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-red-600 via-rose-600 to-black flex items-center justify-center text-white shadow-lg shadow-red-600/30 mb-3">
             <BrainCircuit className="w-7 h-7" />
@@ -89,18 +87,13 @@ export default function RegisterPage() {
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={handleDemo}
-          disabled={authLoading}
-          className="w-full py-2.5 px-4 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 font-medium text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-        >
-          {authLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-          {authLoading ? 'Entering demo...' : 'Try the demo — no sign-up needed'}
-        </button>
+        <DemoButton variant="card" />
         <p className="mt-2 text-center text-[11px] text-zinc-400 dark:text-zinc-500">
           One tap opens a shared demo account. Your own account keeps your files private.
         </p>
+        <div className="mt-3">
+          <GoogleButton />
+        </div>
 
         <div className="flex items-center gap-3 my-5">
           <div className="flex-1 h-px bg-zinc-200 dark:bg-zinc-800" />

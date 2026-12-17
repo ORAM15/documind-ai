@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { FileText } from 'lucide-react';
 
@@ -12,6 +13,15 @@ export default function DocumentPicker({
   onChange,
   label = 'Choose a PDF',
 }) {
+  // 'all' is Chat's cross-document mode — it is not a real document, so
+  // feature pages must never send it as a documentId. Normalise it to the
+  // first uploaded PDF as soon as this picker appears.
+  useEffect(() => {
+    if (value === 'all' && documents?.length > 0) {
+      onChange(documents[0]._id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value, documents]);
   if (!documents || documents.length === 0) {
     return (
       <div className="bg-white dark:bg-gradient-to-b dark:from-zinc-900/90 dark:to-black/95 border border-zinc-200 dark:border-red-950/50 rounded-2xl p-5 text-sm text-zinc-600 dark:text-zinc-300 flex items-center gap-2">
@@ -19,7 +29,7 @@ export default function DocumentPicker({
         <span>
           No PDFs uploaded yet.{' '}
           <Link to="/documents" className="text-red-600 dark:text-red-400 font-medium hover:underline">
-            Upload a PDF in Documents
+            Upload a PDF first
           </Link>{' '}
           to use this feature.
         </span>

@@ -31,11 +31,16 @@ api.interceptors.response.use(
     if (error.response?.status === 401 && url.includes('/auth/me')) {
       localStorage.removeItem('documind_token');
     }
+    // Backend message text always wins; only translate raw network
+    // failures ("Network Error", timeouts) into plain, friendly words.
+    const backendMessage = error.response?.data?.message || error.response?.data?.error;
     const message =
-      error.response?.data?.message ||
-      error.response?.data?.error ||
-      error.message ||
-      'An unexpected error occurred';
+      backendMessage ||
+      (error.code === 'ECONNABORTED'
+        ? 'That took too long — the server may be waking up. Please try again.'
+        : !error.response
+          ? "Can't reach the DocuMind server right now. Check your connection and try again in a moment."
+          : error.message || 'Something went wrong. Please try again.');
     return Promise.reject(new Error(message));
   }
 );
@@ -45,6 +50,7 @@ export const authApi = {
   register: (payload) => api.post('/auth/register', payload).then((r) => r.data.data),
   login:    (payload) => api.post('/auth/login', payload).then((r) => r.data.data),
   demo:     ()        => api.post('/auth/demo').then((r) => r.data.data),
+  google:   (idToken) => api.post('/auth/google', { idToken }).then((r) => r.data.data),
   logout:   ()        => api.post('/auth/logout').then((r) => r.data),
   me:       ()        => api.get('/auth/me').then((r) => r.data.data),
 };

@@ -30,4 +30,181 @@
   .dark ::-webkit-scrollbar-thumb:hover {
     background: rgba(239, 68, 68, 0.6);
   }
+
+  /* Every button/link gets a gentle press feel — no layout shift. */
+  button:not(:disabled),
+  a {
+    transition: transform 0.15s ease, box-shadow 0.2s ease, background-color 0.2s ease,
+      border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
+  }
+  button:not(:disabled):active {
+    transform: scale(0.98);
+  }
+}
+
+/* ─── Premium flow: page transitions, stagger, micro-interactions ─────────── */
+
+@keyframes page-enter {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.page-enter {
+  animation: page-enter 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+/* Children rise in one after another. Set --stagger-step if needed. */
+.stagger > * {
+  animation: fade-up 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.stagger > *:nth-child(1) { animation-delay: 0.02s; }
+.stagger > *:nth-child(2) { animation-delay: 0.08s; }
+.stagger > *:nth-child(3) { animation-delay: 0.14s; }
+.stagger > *:nth-child(4) { animation-delay: 0.2s; }
+.stagger > *:nth-child(5) { animation-delay: 0.26s; }
+.stagger > *:nth-child(6) { animation-delay: 0.32s; }
+.stagger > *:nth-child(n + 7) { animation-delay: 0.38s; }
+
+.card-hover {
+  transition: transform 0.2s ease, box-shadow 0.25s ease, border-color 0.2s ease;
+}
+.card-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px -12px rgba(220, 38, 38, 0.35);
+}
+
+/* Loading skeleton shimmer */
+@keyframes skeleton-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+.skeleton {
+  border-radius: 0.75rem;
+  background: linear-gradient(
+    100deg,
+    rgba(161, 161, 170, 0.18) 40%,
+    rgba(161, 161, 170, 0.38) 50%,
+    rgba(161, 161, 170, 0.18) 60%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s linear infinite;
+}
+
+/* Toasts slide in from the bottom-right (bottom-centre on phones). */
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.toast-in {
+  animation: toast-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Flashcard flip */
+@keyframes flip-in {
+  from { opacity: 0.4; transform: rotateX(72deg); }
+  to { opacity: 1; transform: rotateX(0deg); }
+}
+.flip-in {
+  animation: flip-in 0.32s ease both;
+  transform-origin: center;
+}
+
+/* ─── Demo CTA: animated gradient + soft breathing glow ───────────────────── */
+
+@keyframes demo-gradient {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+@keyframes demo-glow {
+  0%, 100% { box-shadow: 0 8px 28px -6px rgba(220, 38, 38, 0.65), 0 0 0 0 rgba(244, 63, 94, 0.45); }
+  50% { box-shadow: 0 8px 34px -4px rgba(220, 38, 38, 0.85), 0 0 0 7px rgba(244, 63, 94, 0); }
+}
+.demo-cta {
+  background-image: linear-gradient(110deg, #dc2626, #e11d48, #f43f5e, #b91c1c, #dc2626);
+  background-size: 220% 220%;
+  animation: demo-gradient 4s ease infinite, demo-glow 2.4s ease-in-out infinite;
+}
+.demo-cta:hover:not(:disabled) {
+  transform: translateY(-1px) scale(1.015);
+}
+.demo-cta:disabled {
+  animation: none;
+  opacity: 0.75;
+}
+
+/* ─── 9-agent pipeline visual ─────────────────────────────────────────────── */
+
+@keyframes agent-pop {
+  from { opacity: 0; transform: translateY(12px) scale(0.92); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.agent-node {
+  animation: agent-pop 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.agent-node .agent-icon {
+  transition: transform 0.2s ease, box-shadow 0.25s ease;
+}
+.agent-node:hover .agent-icon {
+  transform: translateY(-3px) scale(1.08);
+  box-shadow: 0 10px 22px -8px rgba(220, 38, 38, 0.7);
+}
+
+/* Connector line with a dot of light travelling along it. */
+.agent-connector {
+  position: relative;
+  height: 2px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, rgba(220, 38, 38, 0.15), rgba(244, 63, 94, 0.55), rgba(220, 38, 38, 0.15));
+  overflow: visible;
+}
+@keyframes agent-flow-dot {
+  0% { left: -4px; opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { left: calc(100% - 4px); opacity: 0; }
+}
+.agent-connector::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #f43f5e;
+  box-shadow: 0 0 10px 2px rgba(244, 63, 94, 0.8);
+  transform: translateY(-50%);
+  animation: agent-flow-dot 1.8s ease-in-out infinite;
+  animation-delay: var(--flow-delay, 0s);
+}
+
+@keyframes live-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
+  50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+}
+.live-dot {
+  animation: live-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-enter,
+  .stagger > *,
+  .toast-in,
+  .flip-in,
+  .agent-node,
+  .demo-cta,
+  .live-dot,
+  .skeleton {
+    animation: none;
+  }
+  .agent-connector::after {
+    animation: none;
+    opacity: 0;
+  }
+  button:not(:disabled):active {
+    transform: none;
+  }
 }
