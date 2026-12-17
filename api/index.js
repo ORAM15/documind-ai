@@ -201,6 +201,18 @@ function persistState() {
   void doPersist();
 }
 
+// Awaited persist for mutations that MUST be durable before we reply
+// (deletes, uploads). Serverless instances can freeze right after the
+// response, so a throttled/timer-based trailing write may never run —
+// that is exactly how deleted documents used to resurrect.
+async function persistNow() {
+  if (!BLOB_ENABLED) return;
+  if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
+  persistPending = false;
+  if (persistInFlight) { try { await persistInFlight; } catch { /* doPersist handles its own errors */ } }
+  await doPersist();
+}
+
 async function loadState(force = false) {
   if (!BLOB_ENABLED) return false;
   if (stateLoaded && !force) return true;
@@ -978,7 +990,7 @@ app.get('/api/documents', protect, (req, res) => {
 });
 app.post('/api/documents', protect, upload.single('pdf'), async (req, res) => {
   if (!req.file) return fail(res, 400, 'No file uploaded — please choose a PDF under 4 MB.');
-  try { const doc = await processUpload(req.file, req.user._id); return ok(res, { document: publicDoc(doc) }, 'Document uploaded and processed successfully', 201); }
+  try { const doc = await processUpload(req.file, req.user._id); await persistNow(); return ok(res, { document: publicDoc(doc) }, 'Document uploaded and processed successfully', 201); }
   catch (e) { return fail(res, e.status || 422, e.message); }
 });
 app.post('/api/documents/upload', protect, upload.single('pdf'), async (req, res) => {
@@ -990,6 +1002,7 @@ app.post('/api/documents/upload-multiple', protect, upload.array('pdfs', 10), as
   if (!req.files?.length) return fail(res, 400, 'No files uploaded — please choose PDF files under 4 MB each.');
   const documents = []; const errors = [];
   for (const f of req.files) { try { documents.push(publicDoc(await processUpload(f, req.user._id))); } catch (e) { errors.push({ file: f.originalname, error: e.message }); } }
+  await persistNow();
   return res.status(207).json({ success: documents.length > 0, message: `Processed ${documents.length}/${req.files.length} file(s) successfully`, data: { documents, errors } });
 });
 app.get('/api/documents/:id', protect, (req, res) => {
@@ -1018,7 +1031,7 @@ app.post('/api/documents/:id/index', protect, (req, res) => {
   persistState();
   return ok(res, { chunkCount: count }, `Document indexed successfully — ${count} chunks created`);
 });
-app.delete('/api/documents/:id', protect, (req, res) => {
+app.delete('/api/documents/:id', protect, async (req, res) => {
   const i = store.docs.findIndex((d) => d._id === req.params.id && d.userId === req.user._id);
   if (i < 0) return fail(res, 404, 'Document not found');
   store.docs.splice(i, 1);
@@ -1028,7 +1041,7 @@ app.delete('/api/documents/:id', protect, (req, res) => {
   // Tombstone first-class: this is what stops a stale instance's older
   // copy from resurrecting the document on its next persist/merge.
   addTombstone(req.params.id, 'document');
-  persistState();
+  await persistNow();
   return ok(res, {}, 'Document deleted successfully');
 });
 app.get('/api/documents/:id/export', protect, (req, res) => {
@@ -1683,14 +1696,14 @@ app.patch('/api/conversations/:id', protect, (req, res) => {
   if (!c) return fail(res, 404, 'Conversation not found');
   Object.assign(c, req.body || {}, { updatedAt: now() }); persistState(); return ok(res, { conversation: c });
 });
-app.delete('/api/conversations/:id', protect, (req, res) => {
+app.delete('/api/conversations/:id', protect, async (req, res) => {
   const exists = store.conversations.some((x) => x._id === req.params.id && x.userId === req.user._id);
   store.conversations = store.conversations.filter((x) => !(x._id === req.params.id && x.userId === req.user._id));
   if (exists) {
     store.messages = store.messages.filter((m) => m.conversationId !== req.params.id);
     addTombstone(req.params.id, 'conversation');
   }
-  persistState();
+  await persistNow();
   return ok(res, {}, 'Conversation deleted');
 });
 app.get('/api/conversations/:id/messages', protect, (req, res) => ok(res, { messages: store.messages.filter((m) => m.conversationId === req.params.id) }));
