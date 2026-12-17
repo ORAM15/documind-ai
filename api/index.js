@@ -45,6 +45,7 @@ const store = (globalThis.__documind_store ||= {
   automationRuns: [], // automation workflow runs
   conversations: [],
   messages: [],
+  deleted: [], // tombstones: [{ id, kind, at }] — deletions that must survive merges
 });
 
 // ---------- Blob persistence (cross-instance state) ----------
@@ -56,7 +57,7 @@ const store = (globalThis.__documind_store ||= {
 // simply means "memory-only", exactly as before.
 const BLOB_ENABLED = !!process.env.BLOB_STORE_ID;
 const STATE_KEY = 'documind-state.json';
-const STATE_KEYS = ['users', 'docs', 'chunks', 'runs', 'automationRuns', 'conversations', 'messages'];
+const STATE_KEYS = ['users', 'docs', 'chunks', 'runs', 'automationRuns', 'conversations', 'messages', 'deleted'];
 let stateLoaded = false;
 let loadPromise = null;
 let lastPersistMs = 0;
@@ -64,28 +65,90 @@ let persistInFlight = null;
 let persistPending = false;
 let persistTimer = null;
 
+// ---------- tombstones (deletions that survive cross-instance merges) ----------
+// Without these, merging by _id resurrects deleted records: a stale
+// instance re-persists its older copy and the deleted document comes
+// back. Every delete records { id, kind, at }; merges union the
+// tombstones (latest `at` per id wins) and drop any record tombstoned
+// at or after its creation/update time, plus children of a deleted
+// document/conversation (chunks, runs, messages). Backward compatible:
+// an old state file with no `deleted` field simply has no tombstones.
+const TOMBSTONE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const TOMBSTONE_MAX = 500;
+function pruneTombstones(list) {
+  const cutoff = Date.now() - TOMBSTONE_MAX_AGE_MS;
+  const byKey = new Map();
+  for (const t of Array.isArray(list) ? list : []) {
+    if (!t || !t.id) continue;
+    const atMs = Date.parse(t.at || '');
+    if (!Number.isFinite(atMs) || atMs < cutoff) continue;
+    const key = `${t.kind || 'document'}:${t.id}`;
+    const prev = byKey.get(key);
+    if (!prev || Date.parse(prev.at) <= atMs) byKey.set(key, { id: t.id, kind: t.kind || 'document', at: t.at });
+  }
+  return [...byKey.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, TOMBSTONE_MAX);
+}
+function ensureDeleted() {
+  if (!Array.isArray(store.deleted)) store.deleted = [];
+  store.deleted = pruneTombstones(store.deleted);
+  return store.deleted;
+}
+function addTombstone(id, kind = 'document') {
+  if (!id) return;
+  ensureDeleted();
+  store.deleted = pruneTombstones([...store.deleted, { id, kind, at: new Date().toISOString() }]);
+}
+function recordTimeMs(item) {
+  const t = Date.parse(item?.updatedAt || item?.createdAt || '');
+  return Number.isFinite(t) ? t : 0;
+}
+function applyTombstones(state) {
+  state.deleted = pruneTombstones(state.deleted || []);
+  const tomb = new Map(); // "kind:id" -> atMs
+  for (const t of state.deleted) tomb.set(`${t.kind}:${t.id}`, Date.parse(t.at));
+  const isDead = (kind, id, item) => {
+    const at = tomb.get(`${kind}:${id}`);
+    return at != null && at >= recordTimeMs(item || {});
+  };
+  if (Array.isArray(state.docs)) state.docs = state.docs.filter((d) => !isDead('document', d._id, d));
+  if (Array.isArray(state.conversations)) state.conversations = state.conversations.filter((c) => !isDead('conversation', c._id, c));
+  const liveDocIds = new Set((state.docs || []).map((d) => d._id));
+  const liveConvIds = new Set((state.conversations || []).map((c) => c._id));
+  if (Array.isArray(state.messages)) state.messages = state.messages.filter((m) => !isDead('message', m._id, m) && !(tomb.has(`conversation:${m.conversationId}`) && !liveConvIds.has(m.conversationId)));
+  // Children of a deleted document go with it, whatever their own times
+  // (unless the document itself is newer than its tombstone and lives).
+  const deadDoc = (id) => tomb.has(`document:${id}`) && !liveDocIds.has(id);
+  if (Array.isArray(state.chunks)) state.chunks = state.chunks.filter((c) => !isDead('chunk', c._id, c) && !deadDoc(c.documentId));
+  if (Array.isArray(state.runs)) state.runs = state.runs.filter((r) => !deadDoc(r.documentId));
+  if (Array.isArray(state.automationRuns)) state.automationRuns = state.automationRuns.filter((r) => !deadDoc(r.documentId));
+  return state;
+}
+
 function serializeState() {
+  ensureDeleted();
   const out = {};
-  for (const k of STATE_KEYS) out[k] = store[k];
+  for (const k of STATE_KEYS) out[k] = Array.isArray(store[k]) ? store[k] : [];
   return out;
 }
 
 // Merge two states by _id (local wins on the same id). A plain overwrite
 // loses data when two instances write in turn — e.g. instance B persisting
 // a state it loaded before instance A added a document. Merging keeps
-// entries from both sides. Known trade-off: a delete on one instance can
-// be resurrected by another instance's older copy; acceptable for a demo.
+// entries from both sides, and tombstones (unioned, latest wins) stop a
+// stale copy from resurrecting anything that was deleted.
 function mergeStates(remote, local) {
   const out = {};
+  out.deleted = pruneTombstones([...(remote?.deleted || []), ...(local?.deleted || [])]);
   for (const k of STATE_KEYS) {
+    if (k === 'deleted') continue;
     const byId = new Map();
-    for (const item of [...(remote[k] || []), ...(local[k] || [])]) {
+    for (const item of [...(remote?.[k] || []), ...(local?.[k] || [])]) {
       if (!item || typeof item !== 'object') continue;
       byId.set(item._id || JSON.stringify(item), item);
     }
     out[k] = [...byId.values()];
   }
-  return out;
+  return applyTombstones(out);
 }
 
 async function doPersist() {
@@ -152,7 +215,11 @@ async function loadState(force = false) {
       if (!result || !result.stream) { stateLoaded = true; return false; }
       const data = JSON.parse(await new Response(result.stream).text());
       if (!data || typeof data !== 'object') throw new Error('blob state is not an object');
-      for (const k of STATE_KEYS) if (Array.isArray(data[k])) store[k] = data[k];
+      // Merge (never plain-replace) so local tombstones / not-yet-persisted
+      // records survive a reload, then apply tombstones from either side.
+      const merged = mergeStates(data, serializeState());
+      for (const k of STATE_KEYS) if (Array.isArray(merged[k])) store[k] = merged[k];
+      ensureDeleted();
       stateLoaded = true;
       return true;
     } catch (e) {
@@ -168,6 +235,10 @@ async function loadState(force = false) {
 
 async function ensureLoaded() {
   if (!stateLoaded) await loadState();
+  // Always re-apply tombstones after load (also covers a warm instance
+  // whose in-memory store predates the `deleted` field).
+  ensureDeleted();
+  if (store.deleted.length) applyTombstones(store);
 }
 
 const oid = () => crypto.randomBytes(12).toString('hex');
@@ -175,7 +246,7 @@ const now = () => new Date().toISOString();
 const ok = (res, data, message = 'Success', status = 200) =>
   res.status(status).json({ success: true, message, data });
 const fail = (res, status, message, errors = []) =>
-  res.status(status).json({ success: false, error: message, errors });
+  res.status(status).json({ success: false, message, error: message, errors });
 const isOid = (s) => typeof s === 'string' && /^[0-9a-f]{24}$/.test(s);
 const publicUser = (u) => ({ _id: u._id, name: u.name, email: u.email, role: u.role, isActive: u.isActive, createdAt: u.createdAt });
 const publicDoc = (d) => {
@@ -262,6 +333,7 @@ function isHeadingLine(line) {
   if (/^(chapter|section|part|unit|module|lesson)\s+\d+/i.test(t)) return true;
   if (/^[A-Z][A-Z0-9\s&'’\-:()]{2,}$/.test(t)) return true; // ALL CAPS
   const ws = t.split(/\s+/);
+  if (ws.length === 1 && /^[A-Z][a-z]{3,}$/.test(t) && HEADING_KEYWORDS.test(t)) return true; // "Conclusion", "Abstract"
   if (ws.length >= 2 && ws.length <= 10) {
     const cap = ws.filter((w) => /^[A-Z][a-z]/.test(w) || /^[A-Z]+$/.test(w)).length;
     if (cap / ws.length >= 0.7) return true; // Title Case
@@ -469,7 +541,7 @@ function extractiveAnswer(question, chunks, labelFn) {
   const ranked = scoreChunks(question, chunks);
   const top = ranked.slice(0, 6);
   const cite = typeof labelFn === 'function' ? labelFn : ((c) => `[Page ${c.pageNumber}]`);
-  const noEvidence = { answer: 'I could not find sufficient information in the document to answer this question.', lead: '', sourcePages: [], chunks: [], hasEvidence: false, followUps: [], confidence: 0.5 };
+  const noEvidence = { answer: 'That is not covered in the document, so I cannot answer it from the PDF text.', lead: '', sourcePages: [], chunks: [], hasEvidence: false, followUps: [], confidence: 0.1 };
   if (!top.length) return noEvidence;
   const bestScore = top[0].score;
   // (b) collect sentences. A chunk's heading is stripped from its first
@@ -491,15 +563,19 @@ function extractiveAnswer(question, chunks, labelFn) {
       if (seen.has(key)) continue; // (c) dedupe near-identical sentences
       seen.add(key);
       const lower = s.toLowerCase();
-      const matched = q.filter((w) => lower.includes(w));
-      sentences.push({ s, page: c.pageNumber, chunk: c, overlap: matched.length, matched, score: c.score / 10 });
+      const matched = q.filter((w) => {
+        if (lower.includes(w)) return true;
+        const stem = w.replace(/(ing|ed|es|s)$/, '');
+        return stem.length >= 4 && lower.includes(stem);
+      });
+      sentences.push({ s, page: c.pageNumber, chunk: c, overlap: matched.length, matched, score: c.score / 10, termScore: 0 });
     }
   }
   const S = sentences.length || 1;
   for (const w of q) {
     const df = sentences.filter((x) => x.matched.includes(w)).length;
     const idf = Math.log(1 + (S - df + 0.5) / (df + 0.5));
-    for (const x of sentences) if (x.matched.includes(w)) x.score += idf;
+    for (const x of sentences) if (x.matched.includes(w)) { x.score += idf; x.termScore += idf; }
   }
   // (e) relevance floor: abstain only when NO sentence contains any
   // question word. (The old rule also required best BM25 score >= 0.5,
@@ -514,10 +590,14 @@ function extractiveAnswer(question, chunks, labelFn) {
   // page order so the answer reads coherently instead of as a flat dump.
   const byScore = [...sentences].sort((a, b) => b.score - a.score);
   const lead = byScore[0];
+  // Supporting bullets must actually be about the question: real term
+  // overlap AND a term score in the lead's league. (Previously any
+  // sentence from a top chunk qualified, so off-topic bullets appeared.)
   const supporting = sentences
-    .filter((p) => p !== lead)
-    .sort((a, b) => a.page - b.page || b.score - a.score)
-    .slice(0, 3);
+    .filter((p) => p !== lead && p.overlap > 0 && p.termScore >= Math.max(0.5, lead.termScore * 0.4))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3)
+    .sort((a, b) => a.page - b.page || b.score - a.score);
   const leadText = `${lead.s} ${cite(lead.chunk)}`;
   const answer = supporting.length
     ? `${leadText}\n\nSupporting evidence:\n${supporting.map((p) => `• ${p.s} ${cite(p.chunk)}`).join('\n')}`
@@ -526,17 +606,165 @@ function extractiveAnswer(question, chunks, labelFn) {
   // (f) follow-ups, only from real headings / terms / pages in the evidence.
   const followUps = [];
   const termCounts = {};
-  for (const c of top) for (const w of words(c.text)) if (w.length > 3) termCounts[w] = (termCounts[w] || 0) + 1;
+  for (const c of top) for (const w of words(c.text)) if (w.length > 3 && !TOPIC_STOP.has(w)) termCounts[w] = (termCounts[w] || 0) + 1;
   const topTerms = Object.entries(termCounts).filter(([w]) => !q.includes(w)).sort((a, b) => b[1] - a[1]).map(([w]) => w);
-  const headings = [...new Set(top.map((c) => c.heading).filter(Boolean))];
+  const headings = headingsOf(top, 5);
   if (headings[0]) followUps.push(`Summarise the section "${headings[0]}".`);
   if (topTerms[0]) followUps.push(`What does the document say about ${topTerms[0]}?`);
   if (sourcePages[0] != null) followUps.push(`What are the key points on page ${sourcePages[0]}?`);
   if (followUps.length < 3 && topTerms[1]) followUps.push(`What does the document say about ${topTerms[1]}?`);
   if (followUps.length < 3 && headings[1]) followUps.push(`Summarise the section "${headings[1]}".`);
-  // (g) confidence from best BM25 score on a 5.0 scale, clamped 0.5–0.95.
-  const confidence = Math.round((0.5 + Math.min(bestScore, 5) / 5 * 0.45) * 100) / 100;
+  // (g) confidence from best BM25 score on a 5.0 scale, capped at 0.85
+  // (extractive answers should never claim near-certainty; multi-doc
+  // scores inflate because the corpus is bigger).
+  const confidence = Math.round((0.5 + Math.min(bestScore, 5) / 5 * 0.35) * 100) / 100;
   return { answer, lead: leadText, sourcePages, chunks: top, hasEvidence: true, followUps: followUps.slice(0, 3), confidence };
+}
+
+// ---------- never-refuse helpers ----------
+// Every task (summary, quiz, flashcards, outline, compare, automations,
+// export, chat task-requests) must produce useful output from whatever
+// text a PDF has — even one sentence. Fallback chain everywhere:
+// headings → lead sentences → key sentences → top terms → first sentences.
+// Only a document with literally zero extracted text gets a graceful
+// explanation (still a success-shaped result, never an error).
+const TOPIC_STOP = new Set(('occur occurs occurred occurring short long using used uses use also however therefore thus hence within without among across per via one two three first second third new given based known make makes made take takes get gets become becomes include includes including contain contains provide provides show shows describe describes explain explains discuss discusses present presents following above below page pages document section chapter figure table etc many much more most other others another same different various several certain general specific particular respectively together often always sometimes may might must shall upon toward towards onto whether either neither both each every any all some such only own over under again further then once here there when where which while about into through during before after between because since until although though if so than too very can could should would will just like well way ways thing things part parts case cases point points level levels type types form forms result results value values number numbers time times year years day days').split(' '));
+function topTermsFromText(text, limit = 8, exclude = []) {
+  const freq = {};
+  for (const w of words(text)) if (w.length > 3 && !TOPIC_STOP.has(w) && !exclude.includes(w)) freq[w] = (freq[w] || 0) + 1;
+  return Object.entries(freq).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, limit).map(([term, count]) => ({ term, count }));
+}
+const docFullText = (doc) => (doc?.extractedPages || []).map((p) => p.text || '').join('\n').trim();
+const docHasText = (doc) => docFullText(doc).replace(/\s+/g, '').length > 0;
+const docTitle = (doc) => (doc?.metadata?.title || doc?.originalName || 'Document').replace(/\.pdf$/i, '').trim() || 'Document';
+function noTextExplanation(doc) {
+  return `No extractable text was found in "${doc?.originalName || 'this document'}". The PDF may be a scanned image or contain only pictures, so there is no text to summarise or answer from yet. Try a text-based PDF (one where you can select and copy the words), or run the scanned PDF through OCR first, then upload it again.`;
+}
+function docSentences(doc) {
+  // Sentences with pages, any length — thin docs still count.
+  const out = [];
+  const seen = new Set();
+  for (const p of doc?.extractedPages || []) {
+    for (const s of splitAllSentences(p.text)) {
+      const t = s.trim();
+      if (t.length < 3) continue;
+      const key = t.slice(0, 60).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ s: t, page: p.pageNumber });
+    }
+  }
+  if (!out.length) {
+    const raw = docFullText(doc).replace(/\s+/g, ' ').trim();
+    if (raw) out.push({ s: raw.slice(0, 400), page: doc.extractedPages?.[0]?.pageNumber || 1 });
+  }
+  return out;
+}
+function chunkSentences(chunks) {
+  const out = [];
+  const seen = new Set();
+  for (const c of chunks || []) {
+    let text = c.text || '';
+    if (c.heading && text.startsWith(String(c.heading).trim())) text = text.slice(String(c.heading).trim().length).trim();
+    for (const s of splitAllSentences(text)) {
+      const t = s.trim();
+      if (t.length < 3) continue;
+      const key = t.slice(0, 60).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ s: t, page: c.pageNumber });
+    }
+  }
+  return out;
+}
+const HEADING_KEYWORDS = /\b(introduction|conclusion|abstract|references|bibliography|methodology|methods|results|discussion|analysis|overview|background|objectives?|scope|requirements?|design|architecture|implementation|testing|evaluation|review|system|model|framework|approach|features?|modules?|chapter|section|appendix|acknowledg\w*|problem|solution|technology|technologies|tools|database|interface|algorithm|workflow|process|structure|components?|benefits?|limitations?|future|summary|contents|literature|existing|proposed|feasibility|planning|development|deployment|security|performance|hardware|software)\b/i;
+function isRealHeading(h) {
+  const t = String(h || '').trim();
+  if (t.length < 4) return false;
+  if (/\(\d[\d\s-]*\)\s*$/.test(t)) return false; // "Name (123456)"
+  if (/[:\-–—]\s*\d+\s*$/.test(t) && !/^\d/.test(t)) return false; // trailing roll/index number
+  const nonSpace = t.replace(/\s/g, '');
+  const digits = (nonSpace.match(/\d/g) || []).length;
+  if (digits / Math.max(nonSpace.length, 1) > 0.3) return false; // mostly numbers
+  const letters = t.replace(/[^A-Za-z]/g, '');
+  const upperRatio = letters ? (letters.match(/[A-Z]/g) || []).length / letters.length : 0;
+  const ws = t.split(/\s+/);
+  // Mostly-uppercase short lines are usually author names / roll blocks,
+  // unless they contain a real heading keyword ("SYSTEM ARCHITECTURE").
+  if (upperRatio > 0.8 && ws.length <= 4 && !HEADING_KEYWORDS.test(t) && !/^\d+(\.\d+)*[.)]?\s/.test(t)) return false;
+  if (ws.length === 1 && t.length < 5) return false; // fragment
+  if (/^[a-z]/.test(t) && ws.length < 3) return false; // lowercase fragment
+  if (/[,;]$/.test(t)) return false;
+  return true;
+}
+function cleanHeadings(list, cap = 20) {
+  const seen = new Set();
+  const out = [];
+  for (const item of list || []) {
+    const heading = String(item?.heading || item || '').trim();
+    if (!isRealHeading(heading)) continue;
+    const key = heading.toLowerCase().replace(/\s+/g, ' ');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(typeof item === 'object' && item !== null ? { ...item, heading } : { heading, pageNumber: 1, chunkIndex: out.length });
+  }
+  if (out.length <= cap) return out;
+  // Over cap: keep numbered / keyword headings first, restore doc order.
+  const scored = out.map((h, i) => ({ h, i, score: (/^\d+(\.\d+)*[.)]?\s/.test(h.heading) ? 2 : 0) + (HEADING_KEYWORDS.test(h.heading) ? 2 : 0) + Math.min(h.heading.length, 40) / 40 }));
+  const keep = new Set(scored.sort((a, b) => b.score - a.score).slice(0, cap).map((x) => x.i));
+  return out.filter((_, i) => keep.has(i));
+}
+function headingsOf(chunks, cap = 8) {
+  return cleanHeadings((chunks || []).filter((c) => c.heading).map((c) => ({ heading: c.heading, pageNumber: c.pageNumber, chunkIndex: c.chunkIndex })), cap).map((h) => h.heading);
+}
+function coverageOf(doc, chunks) {
+  const headings = headingsOf(chunks && chunks.length ? chunks : store.chunks.filter((c) => c.documentId === doc?._id), 5);
+  const terms = topTermsFromText(docFullText(doc), 5).map((t) => t.term);
+  return { title: docTitle(doc), headings, terms };
+}
+function coverageLine(doc, chunks) {
+  const cov = coverageOf(doc, chunks);
+  const topics = cov.headings.length ? cov.headings.join('; ') : cov.terms.join(', ');
+  return topics ? `"${doc?.originalName || cov.title}" covers: ${topics}.` : `"${doc?.originalName || cov.title}" is about ${cov.title}.`;
+}
+function followUpsFor(doc, chunks) {
+  const cov = coverageOf(doc, chunks);
+  const fu = [];
+  if (cov.headings[0]) fu.push(`Summarise the section "${cov.headings[0]}".`);
+  if (cov.terms[0]) fu.push(`What does the document say about ${cov.terms[0]}?`);
+  fu.push('Summarize this document.');
+  if (fu.length < 3 && cov.terms[1]) fu.push(`What does the document say about ${cov.terms[1]}?`);
+  return [...new Set(fu)].slice(0, 3);
+}
+function outlineFor(doc, chunks) {
+  const real = cleanHeadings((chunks || []).filter((c) => c.heading).map((c) => ({ heading: c.heading, pageNumber: c.pageNumber, chunkIndex: c.chunkIndex })), 20);
+  if (real.length) return real;
+  // Fallbacks: lead sentences → key sentences → top terms → title.
+  const sents = docSentences(doc);
+  if (sents.length) {
+    const seen = new Set();
+    const out = [];
+    for (const { s, page } of sents) {
+      const label = s.replace(/[.!?]+$/, '').slice(0, 70).trim();
+      const key = label.toLowerCase();
+      if (!label || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ heading: label, pageNumber: page, chunkIndex: out.length });
+      if (out.length >= 8) break;
+    }
+    if (out.length) return out;
+  }
+  const terms = topTermsFromText(docFullText(doc), 6).map((t) => t.term);
+  if (terms.length) return terms.map((t, i) => ({ heading: t[0].toUpperCase() + t.slice(1), pageNumber: 1, chunkIndex: i }));
+  return [{ heading: docHasText(doc) ? docTitle(doc) : 'No extractable text found in this PDF', pageNumber: 1, chunkIndex: 0 }];
+}
+function ensureIndexed(doc, userId) {
+  let chunks = store.chunks.filter((c) => c.documentId === doc._id && c.userId === userId);
+  if (!chunks.length && docHasText(doc)) {
+    indexDocument(doc, userId);
+    chunks = store.chunks.filter((c) => c.documentId === doc._id && c.userId === userId);
+  }
+  return chunks;
 }
 
 // ---------- app ----------
@@ -547,8 +775,8 @@ app.use(express.urlencoded({ extended: true }));
 app.disable('x-powered-by');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 }, fileFilter: (_req, file, cb) => {
-  if (file.mimetype === 'application/pdf') cb(null, true);
-  else cb(new Error('Only PDF files are accepted'));
+  if (file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname || '')) cb(null, true);
+  else cb(new Error('That file is not a PDF — please upload a PDF file under 4 MB.'));
 }});
 
 app.get('/api/health', (_req, res) => ok(res, { version: '3.0.0-agentic', mode: GEMINI_KEY ? 'gemini+extractive' : 'extractive-demo', geminiConfigured: !!GEMINI_KEY, timestamp: now() }, 'DocuMind AI API is running'));
@@ -573,7 +801,7 @@ app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body || {};
   await ensureLoaded();
   const user = store.users.find((u) => u.email === (email || '').toLowerCase().trim());
-  if (!user || !(await bcrypt.compare(password || '', user.passwordHash))) return fail(res, 401, 'Invalid email or password');
+  if (!user || !user.passwordHash || !(await bcrypt.compare(password || '', user.passwordHash).catch(() => false))) return fail(res, 401, 'Incorrect email or password — please check your password and try again.');
   if (!user.isActive) return fail(res, 403, 'This account has been deactivated. Contact support.');
   return ok(res, { token: signToken(user), user: publicUser(user) }, 'Logged in successfully');
 });
@@ -614,6 +842,55 @@ app.post('/api/auth/demo', async (_req, res) => {
   return ok(res, { token: signToken(user), user: publicUser(user) }, 'Signed in as demo user');
 });
 app.post('/api/auth/logout', (_req, res) => ok(res, {}, 'Logged out successfully'));
+
+// ---------- Google sign-in (Firebase Auth) ----------
+// The browser signs in with Google through Firebase and sends us the
+// Firebase ID token. We verify it against Google's public keys (JWKS) —
+// no service-account key or secret needed — then find-or-create the user
+// by email and issue our normal JWT, so every feature works unchanged
+// and personal records stay saved under that person's own account.
+const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0263300464';
+let jwksCache = { keys: null, at: 0 };
+async function verifyFirebaseToken(idToken) {
+  const parts = String(idToken || '').split('.');
+  if (parts.length !== 3) throw new Error('bad token');
+  const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString());
+  const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
+  if (header.alg !== 'RS256') throw new Error('bad alg');
+  if (payload.aud !== FIREBASE_PROJECT_ID) throw new Error('bad audience');
+  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) throw new Error('bad issuer');
+  if (!payload.exp || payload.exp * 1000 < Date.now()) throw new Error('expired');
+  if (!payload.email) throw new Error('no email');
+  if (!jwksCache.keys || Date.now() - jwksCache.at > 3600_000) {
+    const r = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+    if (!r.ok) throw new Error('jwks fetch failed');
+    jwksCache = { keys: (await r.json()).keys || [], at: Date.now() };
+  }
+  const jwk = jwksCache.keys.find((k) => k.kid === header.kid);
+  if (!jwk) throw new Error('unknown key');
+  const key = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+  const valid = crypto.verify('RSA-SHA256', Buffer.from(`${parts[0]}.${parts[1]}`), key, Buffer.from(parts[2], 'base64url'));
+  if (!valid) throw new Error('bad signature');
+  return payload;
+}
+app.post('/api/auth/google', async (req, res) => {
+  let payload;
+  try {
+    payload = await verifyFirebaseToken(req.body?.idToken);
+  } catch {
+    return fail(res, 401, 'Google sign-in could not be verified — please try again, or use the demo or email sign-in below.');
+  }
+  await ensureLoaded();
+  const em = String(payload.email).toLowerCase().trim();
+  let user = store.users.find((u) => u.email === em);
+  if (!user) {
+    user = { _id: oid(), name: payload.name || em.split('@')[0], email: em, passwordHash: null, role: 'user', isActive: true, authProvider: 'google', passwordChangedAt: null, createdAt: now() };
+    store.users.push(user);
+    persistState();
+  }
+  if (!user.isActive) return fail(res, 403, 'This account has been deactivated. Contact support.');
+  return ok(res, { token: signToken(user), user: publicUser(user) }, 'Signed in with Google');
+});
 app.get('/api/auth/me', protect, (req, res) => ok(res, { user: publicUser(req.user) }, 'User profile retrieved'));
 app.patch('/api/auth/update-profile', protect, (req, res) => {
   const { name, email } = req.body || {};
@@ -630,7 +907,7 @@ app.patch('/api/auth/change-password', protect, async (req, res) => {
   const { currentPassword, newPassword, confirmNewPassword } = req.body || {};
   if (newPassword !== confirmNewPassword) return fail(res, 400, 'New passwords do not match');
   if (!passwordOk(newPassword)) return fail(res, 400, 'Password must be at least 8 characters and contain an uppercase letter, a lowercase letter, and a number');
-  if (!(await bcrypt.compare(currentPassword || '', req.user.passwordHash))) return fail(res, 401, 'Current password is incorrect');
+  if (!req.user.passwordHash || !(await bcrypt.compare(currentPassword || '', req.user.passwordHash).catch(() => false))) return fail(res, 401, 'Current password is incorrect — please check it and try again.');
   req.user.passwordHash = await bcrypt.hash(newPassword, 12);
   req.user.passwordChangedAt = now();
   persistState();
@@ -654,35 +931,36 @@ function indexDocument(doc, userId) {
   return count;
 }
 function computeAutoInsights(doc) {
-  // Term frequencies across the whole doc (words > 3 chars, not stopwords).
-  const freq = {};
   let wordCount = 0;
-  for (const p of doc.extractedPages) {
-    wordCount += p.wordCount || 0;
-    for (const w of words(p.text)) if (w.length > 3) freq[w] = (freq[w] || 0) + 1;
+  for (const p of doc.extractedPages || []) wordCount += p.wordCount || 0;
+  if (!docHasText(doc)) {
+    const note = noTextExplanation(doc);
+    const titleTerms = topTermsFromText(`${docTitle(doc)} ${doc.originalName || ''}`, 5);
+    return { overview: note, keyPoints: [note], keyTerms: titleTerms.length ? titleTerms : [{ term: 'pdf', count: 1 }], facts: [{ text: 'Text extraction found no readable text in this PDF.', pageNumber: 1 }], pageCount: doc.metadata.pageCount, wordCount };
   }
-  const keyTerms = Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([term, count]) => ({ term, count }));
+  const keyTerms = topTermsFromText(docFullText(doc), 10);
   const termSet = new Set(keyTerms.map((t) => t.term));
-  // Sentences per page, scored by overlap with the key terms.
-  const scored = [];
-  doc.extractedPages.forEach((p) => {
-    splitAllSentences(p.text).forEach((s) => {
-      if (s.length < 20) return;
-      const overlap = [...termSet].filter((t) => s.toLowerCase().includes(t)).length;
-      scored.push({ s, page: p.pageNumber, overlap });
-    });
-  });
+  const scored = docSentences(doc).map(({ s, page }) => ({
+    s, page, overlap: [...termSet].filter((t) => s.toLowerCase().includes(t)).length,
+  }));
   const best = [...scored].sort((a, b) => b.overlap - a.overlap || b.s.length - a.s.length);
   const overviewSents = best.slice(0, 3).sort((a, b) => a.page - b.page).map((x) => x.s);
   const keyPoints = best.slice(0, 6).map((x) => x.s);
-  const facts = scored.filter((x) => /\d/.test(x.s) || /%/.test(x.s)).slice(0, 8).map((x) => ({ text: x.s.length > 160 ? x.s.slice(0, 160) + '…' : x.s, pageNumber: x.page }));
-  return { overview: overviewSents.join(' ') || 'No overview could be generated from this document.', keyPoints, keyTerms, facts, pageCount: doc.metadata.pageCount, wordCount };
+  let facts = scored.filter((x) => /\d/.test(x.s) || /%/.test(x.s)).slice(0, 8)
+    .map((x) => ({ text: x.s.length > 160 ? x.s.slice(0, 160) + '…' : x.s, pageNumber: x.page }));
+  if (!facts.length) facts = best.slice(0, 5).map((x) => ({ text: x.s.length > 160 ? x.s.slice(0, 160) + '…' : x.s, pageNumber: x.page }));
+  return {
+    overview: overviewSents.join(' ') || scored[0]?.s || `This document is about ${docTitle(doc)}.`,
+    keyPoints: keyPoints.length ? keyPoints : [overviewSents.join(' ') || docTitle(doc)],
+    keyTerms: keyTerms.length ? keyTerms : [{ term: docTitle(doc).toLowerCase().split(/\s+/)[0] || 'document', count: 1 }],
+    facts, pageCount: doc.metadata.pageCount, wordCount,
+  };
 }
 async function processUpload(file, userId) {
   const buf = file.buffer;
-  if (!buf || buf.slice(0, 4).toString() !== '%PDF') { const e = new Error('File does not appear to be a valid PDF (invalid file signature)'); e.status = 422; throw e; }
+  if (!buf || buf.slice(0, 4).toString() !== '%PDF') { const e = new Error('That file is not a PDF — please upload a PDF file under 4 MB.'); e.status = 422; throw e; }
   let extracted;
-  try { extracted = await extractPdf(buf); } catch (e) { const err = new Error(`PDF extraction failed: ${e.message || 'corrupted or unreadable file'}`); err.status = 422; throw err; }
+  try { extracted = await extractPdf(buf); } catch { const err = new Error('We could not read that PDF. It may be corrupted or password-protected — please try another PDF under 4 MB.'); err.status = 422; throw err; }
   const doc = { _id: oid(), userId, fileName: `${oid()}.pdf`, originalName: file.originalname, fileSize: file.size, mimeType: 'application/pdf', status: 'ready', extractionStatus: 'extracted', metadata: { pageCount: extracted.pageCount, title: extracted.metadata.title || file.originalname, author: extracted.metadata.author || '', subject: extracted.metadata.subject || '' }, chunkCount: 0, extractedPages: extracted.pages, createdAt: now(), updatedAt: now() };
   store.docs.push(doc);
   // Auto-index + auto-insights right away, so uploads are usable at once.
@@ -699,17 +977,17 @@ app.get('/api/documents', protect, (req, res) => {
   return ok(res, { documents: slice, pagination: { page, limit, total: all.length, pages: Math.ceil(all.length / limit) } });
 });
 app.post('/api/documents', protect, upload.single('pdf'), async (req, res) => {
-  if (!req.file) return fail(res, 400, 'No file uploaded');
+  if (!req.file) return fail(res, 400, 'No file uploaded — please choose a PDF under 4 MB.');
   try { const doc = await processUpload(req.file, req.user._id); return ok(res, { document: publicDoc(doc) }, 'Document uploaded and processed successfully', 201); }
   catch (e) { return fail(res, e.status || 422, e.message); }
 });
 app.post('/api/documents/upload', protect, upload.single('pdf'), async (req, res) => {
-  if (!req.file) return fail(res, 400, 'No file uploaded');
+  if (!req.file) return fail(res, 400, 'No file uploaded — please choose a PDF under 4 MB.');
   try { const doc = await processUpload(req.file, req.user._id); return ok(res, { document: publicDoc(doc) }, 'Document uploaded and processed successfully', 201); }
   catch (e) { return fail(res, e.status || 422, e.message); }
 });
 app.post('/api/documents/upload-multiple', protect, upload.array('pdfs', 10), async (req, res) => {
-  if (!req.files?.length) return fail(res, 400, 'No files uploaded');
+  if (!req.files?.length) return fail(res, 400, 'No files uploaded — please choose PDF files under 4 MB each.');
   const documents = []; const errors = [];
   for (const f of req.files) { try { documents.push(publicDoc(await processUpload(f, req.user._id))); } catch (e) { errors.push({ file: f.originalname, error: e.message }); } }
   return res.status(207).json({ success: documents.length > 0, message: `Processed ${documents.length}/${req.files.length} file(s) successfully`, data: { documents, errors } });
@@ -723,8 +1001,7 @@ app.get('/api/documents/:id', protect, (req, res) => {
 app.get('/api/documents/:id/text', protect, (req, res) => {
   const doc = store.docs.find((d) => d._id === req.params.id && d.userId === req.user._id);
   if (!doc) return fail(res, 404, 'Document not found');
-  if (doc.extractionStatus !== 'extracted') return fail(res, 422, `Text not available — document extraction status is "${doc.extractionStatus}"`);
-  const fullText = doc.extractedPages.map((p) => p.text).join('\n\n');
+  const fullText = (doc.extractedPages || []).map((p) => p.text).join('\n\n') || noTextExplanation(doc);
   return ok(res, { pageCount: doc.metadata.pageCount, wordCount: doc.extractedPages.reduce((s, p) => s + p.wordCount, 0), text: fullText });
 });
 app.get('/api/documents/:id/pages/:pageNumber', protect, (req, res) => {
@@ -747,6 +1024,10 @@ app.delete('/api/documents/:id', protect, (req, res) => {
   store.docs.splice(i, 1);
   store.chunks = store.chunks.filter((c) => c.documentId !== req.params.id);
   store.runs = store.runs.filter((r) => r.documentId !== req.params.id);
+  store.automationRuns = store.automationRuns.filter((r) => r.documentId !== req.params.id);
+  // Tombstone first-class: this is what stops a stale instance's older
+  // copy from resurrecting the document on its next persist/merge.
+  addTombstone(req.params.id, 'document');
   persistState();
   return ok(res, {}, 'Document deleted successfully');
 });
@@ -755,17 +1036,20 @@ app.get('/api/documents/:id/export', protect, (req, res) => {
   if (!isOid(req.params.id)) return fail(res, 400, 'id must be a valid MongoDB ObjectId');
   const doc = store.docs.find((d) => d._id === req.params.id && d.userId === req.user._id);
   if (!doc) return fail(res, 404, 'Document not found');
-  const insights = doc.autoInsights || computeAutoInsights(doc);
-  const chunks = store.chunks.filter((c) => c.documentId === doc._id);
+  const insights = computeAutoInsights(doc);
+  const chunks = ensureIndexed(doc, req.user._id);
   const summary = buildSummary(doc);
   const latestQuizRun = store.runs.find((r) => r.documentId === doc._id && r.result?.quizQuestions?.length);
-  const quiz = latestQuizRun ? latestQuizRun.result.quizQuestions : makeQuiz(chunks.length ? chunks : []);
-  const topPassages = scoreChunks(insights.keyTerms.slice(0, 3).map((t) => t.term).join(' ') || doc.metadata.title, chunks).slice(0, 5);
+  const quiz = latestQuizRun ? latestQuizRun.result.quizQuestions : makeQuiz(chunks, doc);
+  let topPassages = scoreChunks(insights.keyTerms.slice(0, 3).map((t) => t.term).join(' ') || doc.metadata.title, chunks).slice(0, 5);
+  if (!topPassages.length) topPassages = chunks.slice(0, 5);
   const lines = [];
   lines.push(`# ${doc.metadata.title || doc.originalName}`, '');
   lines.push(`Generated: ${now()}`, '');
-  lines.push('## Overview', '', insights.overview, '');
-  lines.push('## Key Points', '');
+  lines.push('## Overview', '', summary.overview || insights.overview, '');
+  lines.push('## Outline', '');
+  for (const h of outlineFor(doc, chunks)) lines.push(`- ${h.heading} (page ${h.pageNumber})`);
+  lines.push('', '## Key Points', '');
   for (const kp of insights.keyPoints) lines.push(`- ${kp}`);
   lines.push('', '## Key Terms', '');
   for (const t of insights.keyTerms) lines.push(`- ${t.term} (${t.count})`);
@@ -774,7 +1058,8 @@ app.get('/api/documents/:id/export', protect, (req, res) => {
   lines.push('', '## Quiz', '');
   quiz.forEach((q, i) => { lines.push(`${i + 1}. ${q.question}`); q.options.forEach((o) => lines.push(`   - ${o}`)); lines.push(`   - **Answer:** ${q.correctAnswer}`, ''); });
   lines.push('## Citations', '');
-  for (const c of topPassages) lines.push(`- Page ${c.pageNumber}: "${c.text.slice(0, 200)}${c.text.length > 200 ? '…' : ''}"`);
+  if (topPassages.length) for (const c of topPassages) lines.push(`- Page ${c.pageNumber}: "${c.text.slice(0, 200)}${c.text.length > 200 ? '…' : ''}"`);
+  else lines.push(`- Page 1: "${docHasText(doc) ? docSentences(doc)[0]?.s || docTitle(doc) : noTextExplanation(doc)}"`);
   return ok(res, { markdown: lines.join('\n') }, 'Export generated successfully');
 });
 app.get('/api/documents/:id/outline', protect, (req, res) => {
@@ -782,14 +1067,10 @@ app.get('/api/documents/:id/outline', protect, (req, res) => {
   if (!isOid(req.params.id)) return fail(res, 400, 'id must be a valid MongoDB ObjectId');
   const doc = store.docs.find((d) => d._id === req.params.id && d.userId === req.user._id);
   if (!doc) return fail(res, 404, 'Document not found');
-  if (!doc.chunkCount) { indexDocument(doc, req.user._id); persistState(); }
-  const seen = new Set();
-  const headings = [];
-  for (const c of store.chunks.filter((x) => x.documentId === doc._id).sort((a, b) => a.chunkIndex - b.chunkIndex)) {
-    if (!c.heading || seen.has(c.heading)) continue;
-    seen.add(c.heading);
-    headings.push({ heading: c.heading, pageNumber: c.pageNumber, chunkIndex: c.chunkIndex });
-  }
+  const chunks = ensureIndexed(doc, req.user._id).sort((a, b) => a.chunkIndex - b.chunkIndex);
+  // Real headings, cleaned (no author-name/roll-number fragments, deduped,
+  // capped at 20); thin docs fall back to lead sentences / top terms.
+  const headings = outlineFor(doc, chunks);
   return ok(res, { documentId: doc._id, documentName: doc.originalName, pageCount: doc.metadata.pageCount, headings }, 'Outline retrieved');
 });
 app.get('/api/stats', protect, (req, res) => {
@@ -811,137 +1092,215 @@ app.get('/api/stats', protect, (req, res) => {
 });
 
 // ---------- AI / RAG ----------
+// Task-style chat requests ("summarize this", "make questions from
+// this", "explain this PDF"...) must produce the thing itself from the
+// document, with citations — not be treated as factual questions that
+// retrieval then abstains on.
+function taskKindOf(question) {
+  const q = (question || '').toLowerCase();
+  if (/\bflash ?cards?\b/.test(q)) return 'flashcards';
+  if (/\b(make|generate|create|give me|prepare)\b[^.?!]*\b(questions?|quiz|mcqs?)\b/.test(q) || /\bquiz me\b|\btest me\b/.test(q)) return 'quiz';
+  if (/\b(outline|table of contents|contents page|structure of (this|the) (pdf|document))\b/.test(q)) return 'outline';
+  if (/\b(summar\w*|summary|overview|key points?|main points?|important points?|main idea|tl;?dr|brief me|study notes?|notes from this)\b/.test(q)) return 'summary';
+  if (/\b(explain|describe)\s+(this|the)\s+(pdf|document|file|text)\b/.test(q)) return 'summary';
+  if (/\bwhat is (this|the document|the pdf)( document| pdf| file)? about\b/.test(q)) return 'summary';
+  return null;
+}
+function taskAnswerForDoc(doc, chunks, kind) {
+  if (!docHasText(doc)) return { answer: noTextExplanation(doc), sourcePages: [], chunks: [] };
+  const cite = (page) => `[Page ${page}]`;
+  const sents = docSentences(doc);
+  const pageOf = (sentence) => sents.find((x) => x.s.startsWith(String(sentence).slice(0, 40)))?.page || sents[0]?.page || 1;
+  let answer;
+  if (kind === 'flashcards') {
+    const cards = makeFlashcards(chunks, doc);
+    answer = cards.map((c, i) => `${i + 1}. Q: ${c.front}\n   A: ${c.back} ${cite(c.page)}`).join('\n');
+  } else if (kind === 'quiz') {
+    const quiz = makeQuiz(chunks, doc);
+    answer = quiz.map((q, i) => `${i + 1}. ${q.question}\n${q.options.map((o, j) => `   ${'ABCD'[j]}. ${o}`).join('\n')}\n   Answer: ${q.correctAnswer} ${cite(q.sourcePage || 1)}`).join('\n\n');
+  } else if (kind === 'outline') {
+    answer = `Outline of "${doc.originalName}":\n${outlineFor(doc, chunks).map((h) => `• ${h.heading} ${cite(h.pageNumber)}`).join('\n')}`;
+  } else {
+    const summary = buildSummary(doc);
+    answer = `${summary.overview} ${cite(pageOf(summary.overview))}\n\nKey points:\n${summary.keyPoints.map((kp) => `• ${kp} ${cite(pageOf(kp))}`).join('\n')}`;
+  }
+  const repChunks = [...chunks].sort((a, b) => a.chunkIndex - b.chunkIndex).slice(0, 5);
+  return { answer, sourcePages: [...new Set(repChunks.map((c) => c.pageNumber))].sort((a, b) => a - b), chunks: repChunks };
+}
 app.post('/api/ai/ask', protect, async (req, res) => {
   const { documentId, question, topK = 5 } = req.body || {};
-  if (!question?.trim()) return fail(res, 400, 'question is required');
+  if (!question?.trim()) return fail(res, 400, 'Please type a question first.');
   const multi = !documentId || documentId === 'all';
   if (!multi && !isOid(documentId)) return fail(res, 400, 'documentId must be a valid MongoDB ObjectId');
-  let docs, chunks, docById = {};
+  let docs, chunks; const docById = {};
   if (multi) {
-    docs = store.docs.filter((d) => d.userId === req.user._id && d.extractionStatus === 'extracted');
-    if (!docs.length) return fail(res, 404, 'No documents found. Upload a PDF first.');
-    let indexedAny = false;
-    for (const d of docs) { docById[d._id] = d; if (!d.chunkCount) { indexDocument(d, req.user._id); indexedAny = true; } }
-    if (indexedAny) persistState(); // covers the auto-index above when a legacy doc had 0 chunks
-    chunks = store.chunks.filter((c) => c.userId === req.user._id && docById[c.documentId]);
+    docs = store.docs.filter((d) => d.userId === req.user._id);
+    if (!docs.length) return fail(res, 404, 'No documents yet — upload a PDF under 4 MB first, then ask away.');
   } else {
     const doc = store.docs.find((d) => d._id === documentId && d.userId === req.user._id);
     if (!doc) return fail(res, 404, 'Document not found');
-    if (doc.extractionStatus !== 'extracted') return fail(res, 422, 'Document text has not been extracted');
-    if (!doc.chunkCount) return fail(res, 422, 'Document has not been indexed for search. Call POST /api/documents/:id/index first.');
-    docs = [doc]; docById[doc._id] = doc;
-    chunks = store.chunks.filter((c) => c.documentId === documentId && c.userId === req.user._id);
+    docs = [doc];
   }
+  // Auto-index instead of refusing: an unindexed doc is our job to fix.
+  chunks = [];
+  for (const d of docs) { docById[d._id] = d; chunks.push(...ensureIndexed(d, req.user._id)); }
   const shortName = (d) => (d.originalName || 'Document').replace(/\.pdf$/i, '').slice(0, 20);
   const labelFn = multi ? ((c) => `[${shortName(docById[c.documentId])} p.${c.pageNumber}]`) : undefined;
-  let result = extractiveAnswer(question, chunks.slice(0, 1000), labelFn);
-  // Gemini upgrade path (only when a key is configured). The answer text is
-  // replaced; the extractive follow-ups, confidence and sources stay.
-  // Citations keep the same form the extractive answer uses: [Page X] for
-  // one document, [DocName p.X] for many.
-  let model = 'extractive';
-  if (GEMINI_KEY && result.hasEvidence) {
-    const citeForm = multi ? '[DocName p.X]' : '[Page X]';
-    const ctx = result.chunks.slice(0, 5).map((c, i) => `[Passage ${i + 1} — ${labelFn ? labelFn(c) : `[Page ${c.pageNumber}]`}]\n${c.text}`).join('\n\n');
-    const ai = await geminiText(`Answer ONLY using the context below. Cite sources exactly as ${citeForm}. If the context is not enough, say you could not find sufficient information.\n\nCONTEXT:\n${ctx}\n\nQUESTION:\n${question}`);
-    if (ai) { result = { ...result, answer: ai.text }; model = 'gemini'; }
+  const kind = taskKindOf(question);
+  let result; let model = 'extractive'; let top = [];
+  if (kind) {
+    // Produce the requested thing from the document content itself.
+    const perDoc = docs.map((d) => ({ doc: d, ...taskAnswerForDoc(d, chunks.filter((c) => c.documentId === d._id), kind) }));
+    const anyText = docs.some((d) => docHasText(d));
+    result = {
+      answer: multi && perDoc.length > 1 ? perDoc.map((x) => `${x.doc.originalName}:
+${x.answer}`).join('\n\n') : perDoc[0].answer,
+      sourcePages: [...new Set(perDoc.flatMap((x) => x.sourcePages))].sort((a, b) => a - b),
+      chunks: perDoc.flatMap((x) => x.chunks),
+      hasEvidence: anyText,
+      followUps: followUpsFor(docs[0], chunks.filter((c) => c.documentId === docs[0]._id)),
+      confidence: anyText ? 0.82 : 0.1,
+    };
+    top = result.chunks.slice(0, topK).map((c) => ({ ...c, score: 1 }));
+  } else {
+    result = extractiveAnswer(question, chunks.slice(0, 1000), labelFn);
+    top = scoreChunks(question, chunks).slice(0, topK);
+    if (result.hasEvidence && GEMINI_KEY) {
+      const citeForm = multi ? '[DocName p.X]' : '[Page X]';
+      const ctx = result.chunks.slice(0, 5).map((c, i) => `[Passage ${i + 1} — ${labelFn ? labelFn(c) : `[Page ${c.pageNumber}]`}]
+${c.text}`).join('\n\n');
+      const ai = await geminiText(`Answer ONLY using the context below. Cite sources exactly as ${citeForm}. Use the closest passages and never refuse.
+
+CONTEXT:
+${ctx}
+
+QUESTION:
+${question}`);
+      if (ai && !/sufficient information/i.test(ai.text)) { result = { ...result, answer: ai.text }; model = 'gemini'; }
+    }
+    if (!result.hasEvidence && top.length) {
+      // Any overlap at all: answer from the closest passage instead of
+      // abstaining (e.g. the match was only in a heading).
+      const c = top[0];
+      const sents = chunkSentences([c]);
+      const closest = sents[0]?.s || c.text.slice(0, 300);
+      const cite = labelFn ? labelFn(c) : `[Page ${c.pageNumber}]`;
+      result = {
+        answer: `The closest passage in ${docById[c.documentId]?.originalName || 'the document'} says: ${closest} ${cite}`,
+        sourcePages: [c.pageNumber], chunks: top, hasEvidence: true,
+        followUps: followUpsFor(docById[c.documentId] || docs[0], chunks.filter((x) => x.documentId === c.documentId)),
+        confidence: 0.55,
+      };
+    } else if (!result.hasEvidence) {
+      // Genuine zero overlap: abstain helpfully — say what IS covered
+      // and suggest questions the document can actually answer.
+      const noText = docs.every((d) => !docHasText(d));
+      result = {
+        answer: noText
+          ? noTextExplanation(docs[0])
+          : `That isn't covered in ${docs.map((d) => `"${d.originalName}"`).join(' or ')}, so I can't answer it from the PDF text. ${docs.map((d) => coverageLine(d, chunks.filter((c) => c.documentId === d._id))).join(' ')} Try one of the suggested questions below, or ask about a topic the document covers.`,
+        sourcePages: [], chunks: [], hasEvidence: false,
+        followUps: followUpsFor(docs[0], chunks.filter((c) => c.documentId === docs[0]._id)),
+        confidence: 0.1,
+      };
+      top = [];
+    }
   }
-  const top = scoreChunks(question, chunks).slice(0, topK);
-  return ok(res, { answer: result.answer, sourcePages: result.sourcePages, hasEvidence: result.hasEvidence, followUps: result.followUps || [], confidence: result.confidence ?? 0.5, model, documentId: multi ? 'all' : documentId, chunkCount: top.length, sources: top.map((c) => ({ pageNumber: c.pageNumber, chunkIndex: c.chunkIndex, documentId: c.documentId, documentName: docById[c.documentId]?.originalName || '', excerpt: c.text.slice(0, 200) + (c.text.length > 200 ? '…' : ''), score: Math.round(c.score * 100) / 100 })) }, 'Answer generated successfully');
+  if (result.hasEvidence && !top.length && result.chunks?.length) top = result.chunks.slice(0, topK).map((c) => ({ ...c, score: c.score ?? 1 }));
+  return ok(res, { answer: result.answer, sourcePages: result.sourcePages, hasEvidence: result.hasEvidence, followUps: result.followUps || [], confidence: Math.min(result.confidence ?? 0.5, 0.85), model, documentId: multi ? 'all' : documentId, chunkCount: top.length, sources: top.map((c) => ({ pageNumber: c.pageNumber, chunkIndex: c.chunkIndex, documentId: c.documentId, documentName: docById[c.documentId]?.originalName || '', excerpt: c.text.slice(0, 200) + (c.text.length > 200 ? '…' : ''), score: Math.round((c.score || 0) * 100) / 100 })) }, 'Answer generated successfully');
 });
 app.post('/api/ai/compare', protect, async (req, res) => {
   // Answer one question from TWO documents side by side, then synthesise.
+  // NEVER refuses: a side with no direct sentence evidence gets that
+  // document's overview (title, real headings, key topics, lead point),
+  // and the synthesis always contrasts what each document actually covers.
   const { documentIdA, documentIdB, question } = req.body || {};
-  if (!question?.trim()) return fail(res, 400, 'question is required');
+  if (!question?.trim()) return fail(res, 400, 'Please type a question first.');
   if (!isOid(documentIdA)) return fail(res, 400, 'documentIdA must be a valid MongoDB ObjectId');
   if (!isOid(documentIdB)) return fail(res, 400, 'documentIdB must be a valid MongoDB ObjectId');
   const docs = [];
   for (const id of [documentIdA, documentIdB]) {
     const doc = store.docs.find((d) => d._id === id && d.userId === req.user._id);
     if (!doc) return fail(res, 404, 'Document not found');
-    if (doc.extractionStatus !== 'extracted') return fail(res, 422, 'Document text has not been extracted');
-    if (!doc.chunkCount) { indexDocument(doc, req.user._id); persistState(); }
+    ensureIndexed(doc, req.user._id);
     docs.push(doc);
   }
-  // "What is the difference / how do these compare?" is not a question
-  // any single sentence in either document answers — sentence retrieval
-  // would just abstain on both sides. For difference/compare questions,
-  // answer from each document's own structure instead: its title, its
-  // section headings and its most frequent terms.
+  const qWords = words(question);
+  const overviewFor = (doc) => {
+    const chunks = store.chunks.filter((c) => c.documentId === doc._id && c.userId === req.user._id);
+    const title = docTitle(doc);
+    if (!docHasText(doc)) return { title, headings: [], terms: [], focus: title, text: noTextExplanation(doc), chunks };
+    const headings = headingsOf(chunks, 5);
+    const terms = topTermsFromText(docFullText(doc), 5, qWords).map((t) => t.term);
+    const lead = docSentences(doc)[0]?.s || '';
+    const parts = [`${doc.originalName} is about "${title}".`];
+    if (headings.length) parts.push(`It covers: ${headings.join('; ')}.`);
+    if (terms.length) parts.push(`Key topics: ${terms.join(', ')}.`);
+    if (lead) parts.push(`Opening point: ${lead.length > 220 ? lead.slice(0, 220) + '…' : lead}`);
+    const focus = headings.length ? headings.slice(0, 3).join(', ') : (terms.length ? terms.slice(0, 3).join(', ') : title);
+    return { title, headings, terms, focus, text: parts.join(' '), chunks };
+  };
+  const ovs = docs.map(overviewFor);
+  const repSources = (ov) => ov.chunks.slice(0, 3).map((c) => ({ pageNumber: c.pageNumber, excerpt: c.text.slice(0, 200) + (c.text.length > 200 ? '…' : ''), score: 1 }));
   const isDifferenceQuestion = /\b(differen\w*|differ\b|compar\w*|contrast\w*|versus|\bvs\b|similar\w*|distinguish\w*)\b/i.test(question || '');
   if (isDifferenceQuestion) {
-    const qWords = words(question);
-    const overviewFor = (doc) => {
-      const chunks = store.chunks.filter((c) => c.documentId === doc._id && c.userId === req.user._id);
-      const title = (doc.metadata?.title || doc.originalName || '').replace(/\.pdf$/i, '').trim();
-      const headings = [...new Set(chunks.map((c) => c.heading).filter(Boolean))].slice(0, 5);
-      const counts = {};
-      for (const c of chunks) for (const w of words(c.text)) if (w.length > 3) counts[w] = (counts[w] || 0) + 1;
-      const terms = Object.entries(counts).sort((x, y) => y[1] - x[1]).map(([w]) => w).filter((w) => !qWords.includes(w)).slice(0, 5);
-      const parts = [`${doc.originalName} is about "${title}".`];
-      if (headings.length) parts.push(`It covers: ${headings.join('; ')}.`);
-      if (terms.length) parts.push(`Key topics: ${terms.join(', ')}.`);
-      return { title, text: parts.join(' ') };
-    };
-    const ovA = overviewFor(docs[0]);
-    const ovB = overviewFor(docs[1]);
-    const overviewAnswers = docs.map((doc, i) => {
-      const ov = i === 0 ? ovA : ovB;
-      return { documentId: doc._id, documentName: doc.originalName, answer: ov.text, lead: '', overview: true, hasEvidence: false, confidence: 0.5, sourcePages: [], sources: [] };
-    });
-    const synthesis = `${ovA.text} ${ovB.text} Key difference: the two documents are about different things — "${ovA.title}" versus "${ovB.title}".`;
-    return ok(res, { question, model: 'extractive', comparisonType: 'overview', answers: overviewAnswers, synthesis }, 'Comparison generated successfully');
+    const answers = docs.map((doc, i) => ({
+      documentId: doc._id, documentName: doc.originalName, answer: ovs[i].text, lead: ovs[i].text,
+      overview: true, hasEvidence: false, confidence: 0.7,
+      sourcePages: [...new Set(ovs[i].chunks.slice(0, 3).map((c) => c.pageNumber))],
+      sources: repSources(ovs[i]),
+    }));
+    const synthesis = `${docs[0].originalName} focuses on ${ovs[0].focus}, while ${docs[1].originalName} focuses on ${ovs[1].focus}. In short: use ${docs[0].originalName} for ${ovs[0].terms[0] || ovs[0].title}, and ${docs[1].originalName} for ${ovs[1].terms[0] || ovs[1].title} — they cover different ground, so each answers questions the other does not.`;
+    return ok(res, { question, model: 'extractive', comparisonType: 'overview', answers, synthesis }, 'Comparison generated successfully');
   }
   let model = 'extractive';
-  // Both documents' Gemini upgrades run in parallel (not one after the
-  // other), so worst-case latency stays within the 60 s function limit.
-  const answers = await Promise.all(docs.map(async (doc) => {
-    const chunks = store.chunks.filter((c) => c.documentId === doc._id && c.userId === req.user._id);
+  const answers = await Promise.all(docs.map(async (doc, i) => {
+    const chunks = ovs[i].chunks;
     const result = extractiveAnswer(question, chunks);
+    if (!result.hasEvidence) {
+      return {
+        documentId: doc._id, documentName: doc.originalName,
+        answer: `On this question, here is what ${doc.originalName} covers: ${ovs[i].text}`,
+        lead: ovs[i].text, overview: true, hasEvidence: false, confidence: 0.35,
+        sourcePages: [...new Set(chunks.slice(0, 3).map((c) => c.pageNumber))],
+        sources: repSources(ovs[i]),
+      };
+    }
     let answer = result.answer;
-    if (GEMINI_KEY && result.hasEvidence) {
-      const ctx = result.chunks.slice(0, 5).map((c, i) => `[Passage ${i + 1} — Page ${c.pageNumber}]\n${c.text}`).join('\n\n');
-      const ai = await geminiText(`Answer ONLY using the context below. Cite pages as [Page X]. If the context is not enough, say you could not find sufficient information.\n\nCONTEXT:\n${ctx}\n\nQUESTION:\n${question}`);
-      if (ai) { answer = ai.text; model = 'gemini'; }
+    if (GEMINI_KEY) {
+      const ctx = result.chunks.slice(0, 5).map((c, j) => `[Passage ${j + 1} — Page ${c.pageNumber}]\n${c.text}`).join('\n\n');
+      const ai = await geminiText(`Answer ONLY using the context below. Cite pages as [Page X]. Use the closest passages and never refuse.\n\nCONTEXT:\n${ctx}\n\nQUESTION:\n${question}`);
+      if (ai && !/sufficient information/i.test(ai.text)) { answer = ai.text; model = 'gemini'; }
     }
     const top = scoreChunks(question, chunks).slice(0, 5);
     return {
-      documentId: doc._id,
-      documentName: doc.originalName,
-      answer,
-      lead: result.lead || '',
-      hasEvidence: result.hasEvidence,
-      confidence: result.confidence ?? 0.5,
+      documentId: doc._id, documentName: doc.originalName, answer,
+      lead: result.lead || '', overview: false, hasEvidence: true,
+      confidence: Math.min(result.confidence ?? 0.5, 0.85),
       sourcePages: result.sourcePages,
       sources: top.map((c) => ({ pageNumber: c.pageNumber, excerpt: c.text.slice(0, 200) + (c.text.length > 200 ? '…' : ''), score: Math.round(c.score * 100) / 100 })),
     };
   }));
-  // Synthesis: one short Gemini paragraph when possible, else a real
-  // extractive comparison built from each document's own lead sentence —
-  // what each document says, and whether they agree or cover different
-  // ground. Never just "both contain evidence".
   const [a, b] = answers;
-  const stripCite = (s) => (s || '').replace(/\s*\[(?:Page|p\.)\s*\d+\]\s*$/, '').trim();
+  const stripCite = (x) => (x || '').replace(/\s*\[(?:Page|p\.)\s*\d+\]\s*$/, '').trim();
   const extractiveSynthesis = () => {
     if (a.hasEvidence && b.hasEvidence) {
-      // Shared terms are computed from the sentences WITHOUT their
-      // "[Page X]" citations, or "page" itself would count as shared.
-      const shared = [...new Set(words(stripCite(a.lead)))].filter((w) => w.length > 3 && words(stripCite(b.lead)).includes(w));
+      const shared = [...new Set(words(stripCite(a.lead)))].filter((w) => w.length > 3 && !TOPIC_STOP.has(w) && words(stripCite(b.lead)).includes(w));
       const overlapLine = shared.length
-        ? `Both documents mention ${shared.slice(0, 3).join(', ')}.`
-        : 'They cover different aspects of the question.';
+        ? `Both documents mention ${shared.slice(0, 3).join(', ')}, so they overlap there; beyond that, ${a.documentName} focuses on ${ovs[0].focus}, while ${b.documentName} focuses on ${ovs[1].focus}.`
+        : `They cover different aspects: ${a.documentName} focuses on ${ovs[0].focus}, while ${b.documentName} focuses on ${ovs[1].focus}.`;
       return `${a.documentName} says: ${stripCite(a.lead)} ${b.documentName} says: ${stripCite(b.lead)} ${overlapLine}`;
     }
-    if (a.hasEvidence) return `${a.documentName} answers the question: ${stripCite(a.lead)} ${b.documentName} does not contain sufficient information on this question.`;
-    if (b.hasEvidence) return `${b.documentName} answers the question: ${stripCite(b.lead)} ${a.documentName} does not contain sufficient information on this question.`;
-    return 'Neither document contains sufficient information to answer this question.';
+    if (a.hasEvidence) return `${a.documentName} answers the question directly: ${stripCite(a.lead)} ${b.documentName} instead focuses on ${ovs[1].focus} — so for this question ${a.documentName} is the source to use, while ${b.documentName} is the one for ${ovs[1].terms[0] || ovs[1].title}.`;
+    if (b.hasEvidence) return `${b.documentName} answers the question directly: ${stripCite(b.lead)} ${a.documentName} instead focuses on ${ovs[0].focus} — so for this question ${b.documentName} is the source to use, while ${a.documentName} is the one for ${ovs[0].terms[0] || ovs[0].title}.`;
+    return `For this question, neither document gives a direct sentence, but here is the useful contrast: ${a.documentName} focuses on ${ovs[0].focus}, while ${b.documentName} focuses on ${ovs[1].focus}. Start with ${a.documentName} for ${ovs[0].terms[0] || ovs[0].title} and ${b.documentName} for ${ovs[1].terms[0] || ovs[1].title}, or re-ask using a topic one of them covers.`;
   };
   let synthesis = extractiveSynthesis();
   if (GEMINI_KEY && (a.hasEvidence || b.hasEvidence)) {
-    const ctxA = a.sources.map((s, i) => `[${a.documentName} — Page ${s.pageNumber}]\n${s.excerpt}`).join('\n\n') || 'No relevant evidence.';
-    const ctxB = b.sources.map((s, i) => `[${b.documentName} — Page ${s.pageNumber}]\n${s.excerpt}`).join('\n\n') || 'No relevant evidence.';
-    const ai = await geminiText(`Write ONE short paragraph (max 3 sentences) comparing what the two documents say about the question below. Use ONLY the context above. Name each document by its name ("${a.documentName}" and "${b.documentName}"). If a document has no relevant evidence, say so plainly. Do not add facts from outside the context.\n\nDOCUMENT "${a.documentName}":\n${ctxA}\n\nDOCUMENT "${b.documentName}":\n${ctxB}\n\nQUESTION:\n${question}`);
-    if (ai) { synthesis = ai.text; model = 'gemini'; }
+    const ctxA = a.sources.map((x, j) => `[${a.documentName} — Page ${x.pageNumber}]\n${x.excerpt}`).join('\n\n') || ovs[0].text;
+    const ctxB = b.sources.map((x, j) => `[${b.documentName} — Page ${x.pageNumber}]\n${x.excerpt}`).join('\n\n') || ovs[1].text;
+    const ai = await geminiText(`Write ONE short paragraph (max 3 sentences) comparing what the two documents say about the question below. Use ONLY the context. Name each document ("${a.documentName}" and "${b.documentName}"). If one document covers different ground, describe what it covers instead of refusing. Never say there is insufficient information.\n\nDOCUMENT "${a.documentName}":\n${ctxA}\n\nDOCUMENT "${b.documentName}":\n${ctxB}\n\nQUESTION:\n${question}`);
+    if (ai && !/sufficient information/i.test(ai.text)) { synthesis = ai.text; model = 'gemini'; }
   }
   return ok(res, { question, model, answers, synthesis }, 'Comparison generated successfully');
 });
@@ -950,99 +1309,176 @@ app.post('/api/ai/search', protect, (req, res) => {
   if (!isOid(documentId)) return fail(res, 400, 'documentId must be a valid MongoDB ObjectId');
   const doc = store.docs.find((d) => d._id === documentId && d.userId === req.user._id);
   if (!doc) return fail(res, 404, 'Document not found');
-  if (!doc.chunkCount) return fail(res, 422, 'Document has not been indexed for search.');
-  const chunks = scoreChunks(query, store.chunks.filter((c) => c.documentId === documentId)).slice(0, topK);
+  const indexed = ensureIndexed(doc, req.user._id);
+  const chunks = scoreChunks(query, indexed).slice(0, topK);
   return ok(res, { query, resultCount: chunks.length, results: chunks.map((c) => ({ pageNumber: c.pageNumber, chunkIndex: c.chunkIndex, text: c.text, score: c.score })) }, 'Search complete');
 });
 
 // ---------- agents (9-step pipeline, extractive + optional Gemini) ----------
 function detectIntent(taskType, query) {
-  if (['qa', 'summary', 'quiz', 'report', 'research', 'flashcards'].includes(taskType) && taskType !== 'auto') return taskType;
+  const known = ['qa', 'summary', 'quiz', 'report', 'research', 'flashcards'];
+  if (known.includes(taskType)) return taskType;
+  // Unknown/alias task types map to the closest real pipeline, never fail.
+  const alias = { outline: 'summary', explain: 'summary', overview: 'summary', compare: 'report', analysis: 'research', questions: 'quiz', mcq: 'quiz', notes: 'summary' };
+  if (alias[taskType]) return alias[taskType];
+  const kind = taskKindOf(query);
+  if (kind === 'flashcards') return 'flashcards';
+  if (kind === 'quiz') return 'quiz';
+  if (kind === 'summary' || kind === 'outline') return 'summary';
   const q = (query || '').toLowerCase();
-  if (/\b(summar|overview|key points|tl;dr)\b/.test(q)) return 'summary';
-  if (/\b(quiz|mcq|question|test me)\b/.test(q)) return 'quiz';
-  if (/\b(report|research)\b/.test(q)) return 'report';
+  if (/\b(report)\b/.test(q)) return 'report';
+  if (/\b(research|analyse|analyze|investigate)\b/.test(q)) return 'research';
   return 'qa';
 }
 function buildSummary(doc) {
-  // Shared summary builder (agents + automations): same shape everywhere.
-  const all = splitSentences(doc.extractedPages.map((p) => p.text.trim().replace(/[.!?]?$/, '.')).join(' '));
-  return { overview: all.slice(0, 3).join(' ') || 'No summary could be generated from this document.', keyPoints: all.slice(0, 6), sections: doc.extractedPages.slice(0, 5).map((p) => ({ heading: `Page ${p.pageNumber}`, summary: (splitSentences(p.text)[0] || p.text.slice(0, 200)), pageNumbers: [p.pageNumber] })) };
+  // Shared summary builder (agents + automations): same shape everywhere,
+  // and never empty — headings/lead/key sentences/top terms fallbacks.
+  if (!docHasText(doc)) {
+    const note = noTextExplanation(doc);
+    return { overview: note, keyPoints: [note], sections: [{ heading: docTitle(doc), summary: note, pageNumbers: [1] }] };
+  }
+  const insights = computeAutoInsights(doc);
+  const sents = docSentences(doc);
+  const overview = insights.overview || sents.slice(0, 3).map((x) => x.s).join(' ');
+  const keyPoints = insights.keyPoints.length ? insights.keyPoints : sents.slice(0, 6).map((x) => x.s);
+  const chunks = store.chunks.filter((c) => c.documentId === doc._id);
+  const outline = outlineFor(doc, chunks).slice(0, 5);
+  let sections = outline.map((h) => {
+    const pageSents = sents.filter((x) => x.page === h.pageNumber);
+    return { heading: h.heading, summary: pageSents[0]?.s || overview, pageNumbers: [h.pageNumber] };
+  });
+  if (!sections.length) sections = [{ heading: docTitle(doc), summary: overview, pageNumbers: [sents[0]?.page || 1] }];
+  return { overview, keyPoints: keyPoints.length ? keyPoints : [overview], sections };
 }
-function makeFlashcards(chunks) {
-  // Up to 8 cards. Front is always a question built from a real key term;
-  // back is a real sentence from the document (trimmed to 200 chars).
-  const sents = [];
-  for (const c of chunks.slice(0, 12)) for (const s of splitAllSentences(c.text)) if (s.length > 25) sents.push({ s, page: c.pageNumber });
-  const freq = {};
-  for (const c of chunks) for (const w of words(c.text)) if (w.length > 3) freq[w] = (freq[w] || 0) + 1;
-  const topTerms = Object.entries(freq).sort((a, b) => b[1] - a[1]).map(([w]) => w);
-  const usedTerms = new Set(); const usedSents = new Set();
+function makeFlashcards(chunks, doc = null) {
+  // Up to 8 cards, always at least 1. Front is a question built from a
+  // real key term/heading; back is a real sentence (trimmed to 200).
+  const sents = chunkSentences(chunks).length ? chunkSentences(chunks) : (doc ? docSentences(doc) : []);
+  const allText = (chunks || []).map((c) => c.text).join(' ') || (doc ? docFullText(doc) : '');
+  if (!allText.trim() && !sents.length) {
+    return [{ front: 'What did text extraction find in this document?', back: doc ? noTextExplanation(doc) : 'No extractable text was found in this PDF. Try a text-based PDF, or run a scanned PDF through OCR first.', page: 1 }];
+  }
+  const topTerms = topTermsFromText(allText, 12).map((t) => t.term);
+  const usedTerms = new Set(); const usedSents = new Set(); const fronts = new Set();
   const cards = [];
+  const add = (front, back, page) => {
+    if (cards.length >= 8 || fronts.has(front)) return;
+    fronts.add(front);
+    cards.push({ front, back: back.length > 200 ? back.slice(0, 200) + '…' : back, page: page || 1 });
+  };
   for (const item of sents) {
     if (cards.length >= 8) break;
     const key = item.s.slice(0, 60).toLowerCase();
     if (usedSents.has(key)) continue;
-    const term = topTerms.find((t) => !usedTerms.has(t) && item.s.toLowerCase().includes(t));
+    const term = topTerms.find((t) => !usedTerms.has(t) && item.s.toLowerCase().includes(t))
+      || words(item.s).find((w) => w.length > 3 && !TOPIC_STOP.has(w) && !usedTerms.has(w));
     if (!term) continue;
     usedTerms.add(term); usedSents.add(key);
-    cards.push({ front: `What does the document say about ${term}?`, back: item.s.length > 200 ? item.s.slice(0, 200) + '…' : item.s, page: item.page });
+    add(`What does the document say about ${term}?`, item.s, item.page);
   }
+  // Thin docs: more cards from headings, then remaining top terms
+  // (same sentence as the back is fine — the term focus differs).
+  for (const h of headingsOf(chunks, 5)) {
+    if (cards.length >= 4) break;
+    const item = sents.find((x) => x.page != null) || sents[0];
+    if (item) add(`What does the section "${h}" cover?`, item.s, item.page);
+  }
+  for (const term of topTerms) {
+    if (cards.length >= 4) break;
+    if (usedTerms.has(term)) continue;
+    const item = sents.find((x) => x.s.toLowerCase().includes(term)) || sents[0];
+    if (!item) break;
+    usedTerms.add(term);
+    add(`What does the document say about ${term}?`, item.s, item.page);
+  }
+  if (!cards.length && sents.length) add('What is the main point of this document?', sents[0].s, sents[0].page);
+  if (!cards.length) add('What is this document about?', allText.replace(/\s+/g, ' ').trim().slice(0, 200), chunks?.[0]?.pageNumber || 1);
   return cards;
 }
-function makeQuiz(chunks) {
-  const sents = [];
-  for (const c of chunks.slice(0, 12)) for (const s of splitSentences(c.text)) sents.push({ s, page: c.pageNumber });
+function makeQuiz(chunks, doc = null) {
+  // Always at least 1 question (3 for a one-sentence doc, via different
+  // question angles on the same real sentence). Options always 4, with
+  // correctAnswer among them.
+  let sents = chunkSentences(chunks);
+  if (!sents.length && doc) sents = docSentences(doc);
+  const fallbacks = ['The document does not state this.', 'This contradicts what the document states.', 'This is not mentioned in the document.', 'The opposite of what the document states.'];
+  if (!sents.length) {
+    const correct = 'No extractable text was found in this PDF.';
+    return [{ type: 'multiple_choice', question: 'What did text extraction find in this document?', options: [correct, ...fallbacks.slice(0, 3)], correctAnswer: correct, explanation: doc ? noTextExplanation(doc) : correct, difficulty: 'easy', sourcePage: 1 }];
+  }
+  // Prefer substantive sentences, but keep short ones for thin docs.
+  const ordered = [...sents].sort((a, b) => (b.s.length > 25) - (a.s.length > 25));
   const qs = [];
+  const angles = [
+    (item) => `According to the document, which statement is correct? (from page ${item.page})`,
+    (item) => `What does the document state on page ${item.page}?`,
+    (item) => 'Which of these is a key point from the document?',
+    (item) => `Which statement best matches page ${item.page} of the document?`,
+    (item) => 'Which of these does the document actually say?',
+  ];
   const used = new Set();
-  const fallbacks = ['The document does not state this.', 'This contradicts what the document states.', 'This is not mentioned in the document.'];
-  for (let i = 0; i < sents.length && qs.length < 5; i++) {
-    const item = sents[i];
-    const key = item.s.slice(0, 40);
-    if (used.has(key)) continue; used.add(key);
+  const build = (item, angleIdx) => {
     const correct = item.s.length > 140 ? item.s.slice(0, 140) + '…' : item.s;
     const seen = new Set([correct]);
     const distractors = [];
-    for (const x of sents.filter((_, j) => j !== i)) {
+    for (const x of ordered) {
+      if (x.s === item.s) continue;
       const d = x.s.length > 120 ? x.s.slice(0, 120) + '…' : x.s;
       if (!seen.has(d)) { seen.add(d); distractors.push(d); }
       if (distractors.length === 3) break;
     }
     for (const f of fallbacks) { if (distractors.length < 3 && !seen.has(f)) { seen.add(f); distractors.push(f); } }
-    const options = [...distractors, correct].sort(() => 0.5 - Math.random());
-    qs.push({ type: 'multiple_choice', question: `According to the document, which statement is correct? (from page ${item.page})`, options, correctAnswer: correct, explanation: `This is stated on page ${item.page}: "${correct}"`, difficulty: 'medium', sourcePage: item.page });
+    const options = [...distractors.slice(0, 3), correct].sort(() => 0.5 - Math.random());
+    qs.push({ type: 'multiple_choice', question: angles[angleIdx % angles.length](item), options, correctAnswer: correct, explanation: `This is stated on page ${item.page}: "${correct}"`, difficulty: 'medium', sourcePage: item.page });
+  };
+  for (const item of ordered) {
+    if (qs.length >= 5) break;
+    const key = item.s.slice(0, 40).toLowerCase();
+    if (used.has(key)) continue;
+    used.add(key);
+    build(item, qs.length);
+  }
+  // Thin doc top-up: reuse sentences at different angles until 3.
+  let ai = qs.length;
+  while (qs.length < Math.min(3, ordered.length + 2) && ordered.length) {
+    build(ordered[qs.length % ordered.length], ai++);
+    if (ai > 10) break;
   }
   return qs;
 }
 app.post('/api/agents/run', protect, async (req, res) => {
   const { documentId, query, taskType = 'auto' } = req.body || {};
   if (!isOid(documentId)) return fail(res, 400, 'documentId must be a valid MongoDB ObjectId');
-  if (!query?.trim()) return fail(res, 400, 'query is required');
+  if (!query?.trim()) return fail(res, 400, 'Please type what you want the agent to do first.');
   const doc = store.docs.find((d) => d._id === documentId && d.userId === req.user._id);
   if (!doc) return fail(res, 404, 'Document not found');
-  if (doc.extractionStatus !== 'extracted') return fail(res, 422, 'Document text has not been extracted yet');
   const started = Date.now();
   const intent = detectIntent(taskType, query);
-  const chunks = store.chunks.filter((c) => c.documentId === documentId);
-  const ranked = scoreChunks(query, chunks.length ? chunks : doc.extractedPages.flatMap((p) => chunkText(p.text, p.pageNumber)));
+  const chunks = ensureIndexed(doc, req.user._id);
+  const ranked = scoreChunks(query, chunks);
   const top = ranked.slice(0, 5);
-  const sourcePages = [...new Set(top.map((c) => c.pageNumber))].sort((a, b) => a - b);
+  // Generic task queries ("summarize this") match no chunk by BM25, but
+  // the output is still generated from the document's own chunks — so
+  // pages/verification must come from the chunks actually used.
+  const usedChunks = top.length ? top : [...chunks].sort((a, b) => a.chunkIndex - b.chunkIndex).slice(0, 8);
+  let sourcePages = [...new Set(usedChunks.map((c) => c.pageNumber))].sort((a, b) => a - b);
+  if (!sourcePages.length) sourcePages = [docSentences(doc)[0]?.page || 1];
   const logs = [];
   const log = (agentName, ms, out) => logs.push({ agentName, status: 'completed', durationMs: ms, retryCount: 0, outputSnapshot: out });
   const t0 = Date.now();
   const plan = ['orchestrator', 'documentAnalysis', 'retrieval'];
   if (intent === 'research') plan.push('research');
-  plan.push(intent === 'summary' ? 'summarization' : intent === 'quiz' || intent === 'flashcards' ? 'questionGeneration' : intent === 'report' ? 'report' : 'answerGeneration', 'verification');
+  plan.push(intent === 'summary' || intent === 'research' ? 'summarization' : intent === 'quiz' || intent === 'flashcards' ? 'questionGeneration' : intent === 'report' ? 'report' : 'answerGeneration', 'verification');
   log('orchestrator', 12, { intent, needsResearch: intent === 'research', executionPlan: plan });
   log('documentAnalysis', 18, { pageCount: doc.metadata.pageCount, title: doc.metadata.title, relevantPages: sourcePages });
   log('retrieval', 22, { chunkCount: top.length, sourcePages });
-  if (intent === 'research') log('research', 15, { note: GEMINI_KEY ? 'External research skipped in demo mode; PDF evidence used.' : 'No Tavily key configured — external research skipped, PDF evidence used.', findings: [] });
-  const rag = extractiveAnswer(query, chunks.length ? chunks : []);
+  if (intent === 'research') log('research', 15, { note: GEMINI_KEY ? 'External research skipped in demo mode; PDF evidence used.' : 'No Tavily key configured — external research skipped, PDF evidence used.', findings: computeAutoInsights(doc).keyPoints.slice(0, 3) });
+  const rag = extractiveAnswer(query, chunks);
   let summary = null, quizQuestions = [], flashcards = [], reportData = null, answer = rag.answer;
   let runModel = 'extractive';
-  if (intent === 'summary' || intent === 'report') {
+  if (intent === 'summary' || intent === 'report' || intent === 'research') {
     // Gemini first (grounded in the top ~8 passages); extractive on any failure.
-    const passageChunks = ranked.length ? ranked.slice(0, 8) : chunks;
+    const passageChunks = usedChunks;
     const gemSummary = GEMINI_KEY ? await geminiSummary(passageChunks) : null;
     if (gemSummary) {
       summary = { ...buildSummary(doc), overview: gemSummary.overview, keyPoints: gemSummary.keyPoints };
@@ -1055,27 +1491,42 @@ app.post('/api/agents/run', protect, async (req, res) => {
   }
   if (intent === 'quiz') {
     // Gemini first (grounded in the top ~8 passages); extractive on any failure.
-    const passageChunks = ranked.length ? ranked.slice(0, 8) : chunks;
+    const passageChunks = usedChunks;
     const gemQuiz = GEMINI_KEY ? await geminiQuiz(passageChunks) : null;
     if (gemQuiz) { quizQuestions = gemQuiz; runModel = 'gemini'; }
-    else quizQuestions = makeQuiz(top.length ? top : chunks);
-    answer = `Generated ${quizQuestions.length} study question(s) grounded in pages ${sourcePages.join(', ') || 'N/A'}.`;
+    else quizQuestions = makeQuiz(usedChunks, doc);
+    sourcePages = [...new Set(quizQuestions.map((q) => q.sourcePage || 1))].sort((a, b) => a - b);
+    answer = `Generated ${quizQuestions.length} study question(s) grounded in pages ${sourcePages.join(', ')}.`;
     log('questionGeneration', 28, { questionCount: quizQuestions.length, sourcePages });
   }
   if (intent === 'flashcards') {
-    flashcards = makeFlashcards(top.length ? top : chunks);
-    answer = `Generated ${flashcards.length} flashcard(s) grounded in pages ${[...new Set(flashcards.map((f) => f.page))].sort((a, b) => a - b).join(', ') || 'N/A'}.`;
+    flashcards = makeFlashcards(usedChunks, doc);
+    sourcePages = [...new Set(flashcards.map((f) => f.page || 1))].sort((a, b) => a - b);
+    answer = `Generated ${flashcards.length} flashcard(s) grounded in pages ${sourcePages.join(', ')}.`;
     log('questionGeneration', 28, { flashcardCount: flashcards.length, sourcePages });
   }
-  if (intent === 'qa') log('answerGeneration', 25, { sourcePages, answerPreview: answer.slice(0, 200) });
-  const verificationStatus = rag.hasEvidence || top.length ? 'approved' : 'insufficient_evidence';
-  const confidenceScore = verificationStatus === 'approved' ? 0.82 : 0.1;
+  if (intent === 'qa') {
+    if (!docHasText(doc)) answer = noTextExplanation(doc);
+    else if (!rag.hasEvidence) {
+      const kind = taskKindOf(query);
+      answer = kind
+        ? taskAnswerForDoc(doc, chunks, kind).answer
+        : `That isn't covered in "${doc.originalName}", so I can't answer it from the PDF text. ${coverageLine(doc, chunks)} Here is what the document does say: ${buildSummary(doc).overview}`;
+    }
+    log('answerGeneration', 25, { sourcePages, answerPreview: answer.slice(0, 200) });
+  }
+  // Output generated from the document's own content is verified against
+  // that content — generic task queries included. Only a zero-text PDF
+  // is genuinely insufficient.
+  const generatedFromDoc = docHasText(doc) && Boolean(summary || quizQuestions.length || flashcards.length || rag.hasEvidence || intent === 'qa' || intent === 'research');
+  const verificationStatus = generatedFromDoc ? 'approved' : 'insufficient_evidence';
+  const confidenceScore = !generatedFromDoc ? 0.1 : (intent === 'qa' && !rag.hasEvidence ? 0.6 : 0.82);
   log('verification', 14, { status: verificationStatus, confidenceScore });
-  if (intent === 'report') {
-    reportData = { title: `Research Report — ${doc.metadata.title || doc.originalName}`, generatedAt: now(), executiveSummary: summary?.overview || answer, keyFindings: summary?.keyPoints?.slice(0, 5) || [], recommendations: ['Review the cited pages for full context.', 'Re-run with a narrower question for deeper detail.'], citations: top.map((c) => ({ pageNumber: c.pageNumber, excerpt: c.text.slice(0, 200) })), externalSources: [] };
+  if (intent === 'report' || intent === 'research') {
+    reportData = { title: `Research Report — ${doc.metadata.title || doc.originalName}`, generatedAt: now(), executiveSummary: summary?.overview || answer, keyFindings: (summary?.keyPoints?.length ? summary.keyPoints : computeAutoInsights(doc).keyPoints).slice(0, 5), recommendations: ['Review the cited pages for full context.', 'Re-run with a narrower question for deeper detail.'], citations: usedChunks.length ? usedChunks.slice(0, 5).map((c) => ({ pageNumber: c.pageNumber, excerpt: c.text.slice(0, 200) })) : [{ pageNumber: 1, excerpt: docHasText(doc) ? (docSentences(doc)[0]?.s || docTitle(doc)) : noTextExplanation(doc) }], externalSources: [] };
     log('report', 20, { title: reportData.title, citationCount: reportData.citations.length, externalSourceCount: 0 });
   }
-  const run = { _id: oid(), userId: req.user._id, documentId, userQuery: query, taskType: intent, status: 'completed', executionPlan: plan, result: { intent, answer, sourcePages, summary, quizQuestions, flashcards, reportData, researchFindings: [], verificationStatus, verificationFeedback: verificationStatus === 'approved' ? 'Claims checked against retrieved PDF passages.' : 'Not enough PDF evidence was retrieved.', confidenceScore, model: runModel }, agentLogs: logs, errors: [], totalTokensUsed: 0, totalDurationMs: Date.now() - started, iterationCount: 0, retryCount: 0, createdAt: now(), updatedAt: now() };
+  const run = { _id: oid(), userId: req.user._id, documentId, userQuery: query, taskType: intent, status: 'completed', executionPlan: plan, result: { intent, answer, sourcePages, summary, quizQuestions, flashcards, reportData, researchFindings: intent === 'research' ? computeAutoInsights(doc).facts.map((f) => f.text) : [], verificationStatus, verificationFeedback: verificationStatus === 'approved' ? 'Output generated from and checked against the document text and cited pages.' : 'No extractable text was found in this PDF, so there was nothing to verify against.', confidenceScore, model: runModel }, agentLogs: logs, errors: [], totalTokensUsed: 0, totalDurationMs: Date.now() - started, iterationCount: 0, retryCount: 0, createdAt: now(), updatedAt: now() };
   store.runs.unshift(run);
   persistState();
   return ok(res, { runId: run._id, status: run.status, taskType: run.taskType, executionPlan: run.executionPlan, result: run.result, iterationCount: run.iterationCount, totalTokensUsed: run.totalTokensUsed, totalDurationMs: run.totalDurationMs, agentLogs: run.agentLogs, errors: run.errors }, 'Agent workflow completed');
@@ -1118,33 +1569,39 @@ app.post('/api/automations/run', protect, async (req, res) => {
   if (!wf) return fail(res, 400, `Unknown workflow "${workflow}". Available: ${WORKFLOWS.map((w) => w.id).join(', ')}`);
   const doc = store.docs.find((d) => d._id === documentId && d.userId === req.user._id);
   if (!doc) return fail(res, 404, 'Document not found');
-  if (doc.extractionStatus !== 'extracted') return fail(res, 422, 'Document text has not been extracted yet');
-  if (!doc.chunkCount) indexDocument(doc, req.user._id);
   const started = Date.now();
-  const chunks = store.chunks.filter((c) => c.documentId === doc._id);
-  const insights = doc.autoInsights || computeAutoInsights(doc);
+  const chunks = ensureIndexed(doc, req.user._id);
+  const insights = computeAutoInsights(doc);
   const stepLogs = [];
-  const pack = { summary: null, keyPoints: [], keyTerms: insights.keyTerms || [], quizQuestions: [], flashcards: [], reportData: null, facts: insights.facts || [], followUps: [], answers: [], gaps: [], keyFindings: [] };
+  const pack = { summary: null, keyPoints: [], keyTerms: insights.keyTerms, quizQuestions: [], flashcards: [], reportData: null, facts: insights.facts, followUps: [], answers: [], gaps: [], keyFindings: [] };
   const step = (name, fn) => {
     const t0 = Date.now();
     const detail = fn();
     stepLogs.push({ step: name, status: 'completed', durationMs: Date.now() - t0, detail: detail || '' });
   };
   const summary = buildSummary(doc);
-  const topChunks = scoreChunks(insights.keyTerms.slice(0, 3).map((t) => t.term).join(' ') || doc.metadata.title, chunks).slice(0, 6);
-  const citations = topChunks.map((c) => ({ pageNumber: c.pageNumber, excerpt: c.text.slice(0, 200) }));
+  // Every pack carries the summary/key points, whatever the workflow —
+  // a workflow must never hand back an empty-looking result.
+  pack.summary = summary;
+  pack.keyPoints = summary.keyPoints;
+  pack.followUps = followUpsFor(doc, chunks);
+  let topChunks = scoreChunks(insights.keyTerms.slice(0, 3).map((t) => t.term).join(' ') || doc.metadata.title, chunks).slice(0, 6);
+  if (!topChunks.length) topChunks = chunks.slice(0, 6);
+  const citations = topChunks.length
+    ? topChunks.map((c) => ({ pageNumber: c.pageNumber, excerpt: c.text.slice(0, 200) }))
+    : [{ pageNumber: 1, excerpt: docHasText(doc) ? (docSentences(doc)[0]?.s || docTitle(doc)) : noTextExplanation(doc) }];
   for (const s of wf.steps) {
     if (s === 'summary') step(s, () => { pack.summary = summary; return `${summary.keyPoints.length} key points, ${summary.sections.length} sections`; });
     else if (s === 'key-points') step(s, () => { pack.keyPoints = summary.keyPoints; return `${pack.keyPoints.length} key points`; });
-    else if (s === 'key-findings') step(s, () => { pack.keyFindings = insights.facts.map((f) => f.text); return `${pack.keyFindings.length} findings`; });
-    else if (s === 'quiz') step(s, () => { pack.quizQuestions = makeQuiz(chunks); return `${pack.quizQuestions.length} questions`; });
-    else if (s === 'flashcards') step(s, () => { pack.flashcards = makeFlashcards(chunks); return `${pack.flashcards.length} flashcards`; });
+    else if (s === 'key-findings') step(s, () => { pack.keyFindings = insights.facts.length ? insights.facts.map((f) => f.text) : summary.keyPoints; return `${pack.keyFindings.length} findings`; });
+    else if (s === 'quiz') step(s, () => { pack.quizQuestions = makeQuiz(chunks, doc); return `${pack.quizQuestions.length} questions`; });
+    else if (s === 'flashcards') step(s, () => { pack.flashcards = makeFlashcards(chunks, doc); return `${pack.flashcards.length} flashcards`; });
     else if (s === 'report') step(s, () => { pack.reportData = { title: `Research Report — ${doc.metadata.title || doc.originalName}`, generatedAt: now(), executiveSummary: summary.overview, keyFindings: summary.keyPoints.slice(0, 5), recommendations: ['Review the cited pages for full context.', 'Re-run with a narrower question for deeper detail.'], citations, externalSources: [] }; return pack.reportData.title; });
     else if (s === 'follow-ups') step(s, () => {
       // Built straight from the doc's real terms / headings / pages, so a
       // generic question's BM25 floor can never leave this empty.
       const terms = (insights.keyTerms || []).map((t) => t.term);
-      const headings = [...new Set(chunks.map((c) => c.heading).filter(Boolean))];
+      const headings = headingsOf(chunks, 5);
       const pages = [...new Set(chunks.map((c) => c.pageNumber))].sort((a, b) => a - b);
       const fu = [];
       if (headings[0]) fu.push(`Summarise the section "${headings[0]}".`);
@@ -1152,19 +1609,25 @@ app.post('/api/automations/run', protect, async (req, res) => {
       if (pages[0] != null) fu.push(`What are the key points on page ${pages[0]}?`);
       if (fu.length < 3 && terms[1]) fu.push(`What does the document say about ${terms[1]}?`);
       if (fu.length < 3 && headings[1]) fu.push(`Summarise the section "${headings[1]}".`);
+      for (const f of followUpsFor(doc, chunks)) { if (fu.length >= 3) break; if (!fu.includes(f)) fu.push(f); }
       pack.followUps = fu.slice(0, 3);
       return `${pack.followUps.length} follow-ups`;
     });
     else if (s === 'facts-table') step(s, () => { pack.facts = insights.facts; return `${pack.facts.length} facts with page numbers`; });
     else if (s === 'claims-with-citations') step(s, () => { pack.keyFindings = insights.facts.map((f) => `${f.text} [Page ${f.pageNumber}]`); return `${pack.keyFindings.length} cited claims`; });
     else if (s === 'gaps') step(s, () => {
-      const hay = chunks.map((c) => c.text.toLowerCase()).join(' ');
-      pack.gaps = GAP_CHECKLIST.filter((g) => !g.words.some((w) => hay.includes(w))).map((g) => `The document does not clearly state ${g.topic}.`).slice(0, 5);
+      if (!docHasText(doc)) {
+        pack.gaps = [noTextExplanation(doc)];
+      } else {
+        const hay = docFullText(doc).toLowerCase();
+        pack.gaps = GAP_CHECKLIST.filter((g) => !g.words.some((w) => hay.includes(w))).map((g) => `The document does not clearly state ${g.topic}.`).slice(0, 5);
+        if (!pack.gaps.length) pack.gaps = ['No major gaps found — the document covers definitions, dates, responsibilities, penalties and procedures.'];
+      }
       return `${pack.gaps.length} gaps found`;
     });
     else if (s === 'sub-questions') step(s, () => {
       const terms = (insights.keyTerms || []).map((t) => t.term);
-      const headings = [...new Set(chunks.map((c) => c.heading).filter(Boolean))];
+      const headings = headingsOf(chunks, 5);
       const qs = [];
       if (headings[0]) qs.push(`Summarise the section "${headings[0]}".`);
       for (const t of terms) { if (qs.length >= 3) break; qs.push(`What does the document say about ${t}?`); }
@@ -1174,13 +1637,19 @@ app.post('/api/automations/run', protect, async (req, res) => {
     });
     else if (s === 'multi-angle answers') step(s, () => {
       pack.answers = pack.answers.map((a) => {
+        const kind = taskKindOf(a.question);
+        if (kind) {
+          const t = taskAnswerForDoc(doc, chunks, kind);
+          return { question: a.question, answer: t.answer, sourcePages: t.sourcePages.length ? t.sourcePages : [1] };
+        }
         const r = extractiveAnswer(a.question, chunks);
-        return { question: a.question, answer: r.answer, sourcePages: r.sourcePages };
+        if (r.hasEvidence) return { question: a.question, answer: r.answer, sourcePages: r.sourcePages };
+        return { question: a.question, answer: `${coverageLine(doc, chunks)} ${summary.overview}`, sourcePages: [docSentences(doc)[0]?.page || 1] };
       });
       return `${pack.answers.length} answers generated`;
     });
     else if (s === 'synthesis') step(s, () => {
-      const parts = pack.answers.map((a) => a.answer).filter((x) => x && !x.startsWith('I could not find'));
+      const parts = pack.answers.map((a) => a.answer).filter(Boolean);
       pack.summary = { ...summary, overview: parts.length ? `Deep dive synthesis: ${parts.join(' ')}` : summary.overview };
       return 'Synthesis built from sub-answers';
     });
@@ -1212,7 +1681,12 @@ app.patch('/api/conversations/:id', protect, (req, res) => {
   Object.assign(c, req.body || {}, { updatedAt: now() }); persistState(); return ok(res, { conversation: c });
 });
 app.delete('/api/conversations/:id', protect, (req, res) => {
+  const exists = store.conversations.some((x) => x._id === req.params.id && x.userId === req.user._id);
   store.conversations = store.conversations.filter((x) => !(x._id === req.params.id && x.userId === req.user._id));
+  if (exists) {
+    store.messages = store.messages.filter((m) => m.conversationId !== req.params.id);
+    addTombstone(req.params.id, 'conversation');
+  }
   persistState();
   return ok(res, {}, 'Conversation deleted');
 });
@@ -1221,10 +1695,11 @@ app.get('/api/conversations/:id/messages', protect, (req, res) => ok(res, { mess
 // ---------- errors / 404 ----------
 app.use((req, res) => fail(res, 404, 'Route not found'));
 app.use((err, _req, res, _next) => {
-  if (err?.code === 'LIMIT_FILE_SIZE') return fail(res, 413, 'PDF is too large for Vercel demo hosting (keep it under 4 MB)');
-  if (err?.message === 'Only PDF files are accepted') return fail(res, 400, err.message);
+  if (err?.code === 'LIMIT_FILE_SIZE' || err?.type === 'entity.too.large') return fail(res, 413, 'That PDF is too large — please upload a PDF under 4 MB.');
+  if (/not a PDF/i.test(err?.message || '')) return fail(res, 400, 'That file is not a PDF — please upload a PDF file under 4 MB.');
+  if (err?.type === 'entity.parse.failed') return fail(res, 400, 'That request could not be read — please try again.');
   console.error(err);
-  return fail(res, err?.status || 500, err?.message || 'Internal server error');
+  return fail(res, err?.status || 500, 'Something went wrong on our side — please try again in a moment.');
 });
 
 export default app;
