@@ -995,7 +995,7 @@ app.post('/api/documents', protect, upload.single('pdf'), async (req, res) => {
 });
 app.post('/api/documents/upload', protect, upload.single('pdf'), async (req, res) => {
   if (!req.file) return fail(res, 400, 'No file uploaded — please choose a PDF under 4 MB.');
-  try { const doc = await processUpload(req.file, req.user._id); return ok(res, { document: publicDoc(doc) }, 'Document uploaded and processed successfully', 201); }
+  try { const doc = await processUpload(req.file, req.user._id); await persistNow(); return ok(res, { document: publicDoc(doc) }, 'Document uploaded and processed successfully', 201); }
   catch (e) { return fail(res, e.status || 422, e.message); }
 });
 app.post('/api/documents/upload-multiple', protect, upload.array('pdfs', 10), async (req, res) => {
