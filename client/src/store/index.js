@@ -160,7 +160,17 @@ export const useAppStore = create((set, get) => ({
     if (!localStorage.getItem('documind_token')) return;
     set({ docsLoading: true, docsError: null });
     try {
-      const { documents } = await documentsApi.list({ limit: 50 });
+      const { documents: serverDocs } = await documentsApi.list({ limit: 50 });
+      // A just-uploaded PDF can be missing from this list for a few
+      // seconds (a different serverless instance may answer before the
+      // upload has been saved to shared storage). Keep any document we
+      // uploaded in the last 2 minutes so it never vanishes from the
+      // dropdowns right after uploading.
+      const nowMs = Date.now();
+      const freshLocal = get().documents.filter(
+        (d) => d._justUploadedAt && nowMs - d._justUploadedAt < 120_000 && !serverDocs.some((s) => s._id === d._id)
+      );
+      const documents = [...freshLocal, ...serverDocs];
       const currentSelected = get().selectedDocumentId;
       const stillExists = documents.some((d) => d._id === currentSelected);
       set({
@@ -183,12 +193,30 @@ export const useAppStore = create((set, get) => ({
   uploadDocuments: async (files) => {
     set({ docsLoading: true, docsError: null });
     try {
+      let uploaded = [];
       if (files.length === 1) {
-        await documentsApi.uploadSingle(files[0]);
+        const res = await documentsApi.uploadSingle(files[0]);
+        if (res?.document) uploaded = [res.document];
       } else {
-        await documentsApi.uploadMultiple(files);
+        const res = await documentsApi.uploadMultiple(files);
+        uploaded = res?.documents || [];
+      }
+      // Put the new PDF(s) into the store immediately and select the
+      // newest one, so every feature dropdown shows it right away —
+      // no refresh, no re-login, even if the server list lags behind.
+      if (uploaded.length) {
+        const stamped = uploaded.map((d) => ({ ...d, _justUploadedAt: Date.now() }));
+        const rest = get().documents.filter((d) => !stamped.some((u) => u._id === d._id));
+        set({
+          documents: [...stamped, ...rest],
+          selectedDocumentId: stamped[0]._id,
+          docsLoading: false,
+        });
       }
       await get().fetchDocuments();
+      // fetchDocuments keeps the current selection; re-assert the new
+      // upload as active in case the server list did not include it yet.
+      if (uploaded.length) set({ selectedDocumentId: uploaded[0]._id });
       get().pushToast('success', `Uploaded ${files.length} PDF${files.length > 1 ? 's' : ''} — ready to chat, quiz and summarise.`);
       return true;
     } catch (err) {

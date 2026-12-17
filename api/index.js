@@ -1447,9 +1447,12 @@ function makeQuiz(chunks, doc = null) {
   return qs;
 }
 app.post('/api/agents/run', protect, async (req, res) => {
-  const { documentId, query, taskType = 'auto' } = req.body || {};
-  if (!isOid(documentId)) return fail(res, 400, 'documentId must be a valid MongoDB ObjectId');
-  if (!query?.trim()) return fail(res, 400, 'Please type what you want the agent to do first.');
+  const { documentId, taskType = 'auto' } = req.body || {};
+  // Never refuse a task for a missing prompt: an explicit task type is
+  // instruction enough, so fall back to a sensible default request.
+  const DEFAULT_QUERIES = { summary: 'Summarize this document', quiz: 'Generate 5 multiple choice study questions', flashcards: 'Make flashcards from this document', report: 'Write a report on this document', research: 'Research the key topics in this document', qa: 'What is this document about?', outline: 'Outline this document', explain: 'Explain this document' };
+  const query = (req.body?.query || '').trim() || DEFAULT_QUERIES[taskType] || 'Summarize this document';
+  if (!isOid(documentId)) return fail(res, 400, 'Please choose a PDF first.');
   const doc = store.docs.find((d) => d._id === documentId && d.userId === req.user._id);
   if (!doc) return fail(res, 404, 'Document not found');
   const started = Date.now();
